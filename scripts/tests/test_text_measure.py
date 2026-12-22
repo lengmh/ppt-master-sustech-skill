@@ -4,10 +4,13 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 from xml.etree import ElementTree as ET
 
 
@@ -52,6 +55,56 @@ def _run_cli(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 class CalibrateRoleWeightTests(unittest.TestCase):
+    def test_preview_diagnostics_separate_font_coverage_from_bundled_widths(self) -> None:
+        from text_measure import _font_diagnostics, _format_font_diagnostic
+
+        roles = {
+            'title': {'family': 'Georgia, Microsoft YaHei Light'},
+            'subtitle': {'family': 'Missing Family'},
+        }
+        with patch('text_measure.subprocess.run') as run:
+            run.side_effect = [
+                subprocess.CompletedProcess([], 0, 'Georgia\n20-7e'),
+                subprocess.CompletedProcess([], 0, 'Microsoft YaHei,Microsoft YaHei Light\n4e00-9fff'),
+                subprocess.CompletedProcess([], 0, 'Verdana\n20-7e 2192'),
+                subprocess.CompletedProcess([], 0, 'Microsoft YaHei\n4e00-9fff'),
+            ]
+            title, east_asian, subtitle, _ = _font_diagnostics(roles, ['A→中'])
+        self.assertEqual(title['advance_source'], 'bundled')
+        self.assertEqual(title['missing_glyphs'], ['→'])
+        self.assertEqual(len(title['digit_widths_em']), 9)
+        message = _format_font_diagnostic(title)
+        for phrase in ('old-style', '0.430–0.614em', 'U+2192'):
+            self.assertIn(phrase, message)
+        self.assertFalse(east_asian['substituted'])
+        self.assertEqual(east_asian['missing_glyphs'], [])
+        self.assertEqual(subtitle['advance_source'], 'heuristic')
+        self.assertTrue(subtitle['substituted'])
+        self.assertEqual(subtitle['preview'], 'Verdana')
+        self.assertEqual(subtitle['missing_glyphs'], [])
+
+    def test_calibration_without_fontconfig_keeps_tabular_digit_metrics(self) -> None:
+        from text_measure import _font_diagnostics
+
+        roles = {name: {'family': name} for name in ('Cambria', 'Arial', 'Consolas')}
+        with patch('text_measure.subprocess.run', side_effect=FileNotFoundError):
+            diagnostics = _font_diagnostics(roles, ['A→'])
+        for info, width in zip(diagnostics, (0.5537, 0.5562, 0.55)):
+            self.assertIsNone(info['preview'])
+            self.assertIsNone(info['missing_glyphs'])
+            self.assertEqual(info['digit_widths_em'], [width])
+            self.assertFalse(info['old_style_numerals'])
+
+    def test_calibration_cli_reports_target_and_digit_source(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            result = _run_cli('calibrate', tmp, '--role', 'title:Georgia:40', '--sample', '→')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            for phrase in ('target=Georgia', 'preview=', 'advances=bundled', 'old-style'):
+                self.assertIn(phrase, result.stdout)
+            path = Path(tmp) / 'validation' / 'text_calibration.json'
+            info, = json.loads(path.read_text(encoding='utf-8'))['font_diagnostics']
+            self.assertEqual(info['target'], 'Georgia')
+
     def test_role_argument_accepts_a_bold_suffix(self) -> None:
         from text_measure import _role_argument
 
@@ -59,8 +112,6 @@ class CalibrateRoleWeightTests(unittest.TestCase):
         self.assertEqual(_role_argument('title:Arial:36:bold'), ('title', 'Arial', 36.0, 'bold'))
 
     def test_bold_role_calibrates_wider(self) -> None:
-        import tempfile
-        from pathlib import Path
         from text_measure import _calibration_payload
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -84,6 +135,260 @@ class WrapUnitTests(unittest.TestCase):
             'xxxx yyyy 71% of the cohort', size=26, max_width=175, family='Arial',
         )
         self.assertEqual(lines, ['xxxx yyyy', '71% of the', 'cohort'])
+
+    def test_explicit_nbsp_does_not_break_and_preserves_code_point(self) -> None:
+        text = 'p.\u00a016'
+        expected_width = measure_text(text, size=14)
+
+        lines, widths, oversized = wrap_text(text, size=14, max_width=21)
+        self.assertEqual(lines, [text])
+        self.assertEqual(widths, [expected_width])
+        self.assertEqual(oversized, [(text, expected_width)])
+
+        narrow_cli = _run_cli(
+            'wrap', text, '--max-width', '21', '--x', '0', '--dy', '14', '--size', '14',
+        )
+        self.assertEqual(narrow_cli.returncode, 0)
+        self.assertEqual(narrow_cli.stdout, f'{text}\n')
+        self.assertIn('Warning: token exceeds max width', narrow_cli.stderr)
+
+        wide_cli = _run_cli(
+            'wrap', text, '--max-width', '100', '--x', '0', '--dy', '14', '--size', '14',
+            '--y', '20',
+        )
+        self.assertEqual(wide_cli.returncode, 0, wide_cli.stderr)
+        self.assertEqual(wide_cli.stderr, '')
+        self.assertEqual(wide_cli.stdout, f'<text x="0" y="20">{text}</text>\n')
+
+        json_cli = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), 'wrap', '--stdin', '--json',
+                '--max-width', '100', '--x', '0', '--dy', '14', '--size', '14',
+            ],
+            input=f'A & {text}\n',
+            capture_output=True,
+            text=True,
+            encoding='utf-8',
+            check=False,
+        )
+        self.assertEqual(json_cli.returncode, 0, json_cli.stderr)
+        payload = json.loads(json_cli.stdout)
+        self.assertEqual(payload['lines'], [f'A & {text}'])
+        self.assertAlmostEqual(payload['widths'][0], measure_text(f'A & {text}', size=14))
+
+    def test_ordinary_whitespace_still_breaks_and_collapses_around_nbsp(self) -> None:
+        for separator in (' ', '\t', '\n', '  \t '):
+            with self.subTest(separator=separator):
+                lines, _widths, oversized = wrap_text(
+                    f'p.{separator}16', size=14, max_width=21,
+                )
+                self.assertEqual(lines, ['p.', '16'])
+                self.assertEqual(oversized, [])
+                wide_lines, _wide_widths, wide_oversized = wrap_text(
+                    f'  p.{separator}16  ', size=14, max_width=100,
+                )
+                self.assertEqual(wide_lines, ['p. 16'])
+                self.assertEqual(wide_oversized, [])
+
+        for text, narrow_expected in (
+            ('a \u00a0b', ['a', '\u00a0b']),
+            ('a\u00a0 b', ['a\u00a0', 'b']),
+        ):
+            with self.subTest(text=text):
+                narrow_lines, _widths, _oversized = wrap_text(text, size=14, max_width=12)
+                self.assertEqual(narrow_lines, narrow_expected)
+                wide_lines, _widths, oversized = wrap_text(text, size=14, max_width=100)
+                self.assertEqual(wide_lines, [text])
+                self.assertEqual(oversized, [])
+
+    def test_consecutive_edge_and_standalone_nbsp_survive_wrapping(self) -> None:
+        for text in ('a\u00a0\u00a0b', '\u00a0a\u00a0', '\u00a0'):
+            with self.subTest(text=text):
+                lines, widths, oversized = wrap_text(text, size=14, max_width=100)
+                self.assertEqual(lines, [text])
+                self.assertEqual(widths, [measure_text(text, size=14)])
+                self.assertEqual(oversized, [])
+
+        blank_lines, blank_widths, blank_oversized = wrap_text(' \t\n ', size=14, max_width=100)
+        self.assertEqual(blank_lines, [''])
+        self.assertEqual(blank_widths, [0.0])
+        self.assertEqual(blank_oversized, [])
+
+    def test_nbsp_nnbsp_and_figure_space_glue_cjk_french_and_korean(self) -> None:
+        cjk_lines, _widths, cjk_oversized = wrap_text('第\u00a01\u00a0章', size=14, max_width=21)
+        self.assertEqual(cjk_lines, ['第\u00a01\u00a0章'])
+        self.assertEqual(len(cjk_oversized), 1)
+
+        outer_cjk_lines, _widths, outer_cjk_oversized = wrap_text(
+            '中文第\u00a01\u00a0章', size=14, max_width=50,
+        )
+        self.assertEqual(outer_cjk_lines, ['中文', '第\u00a01\u00a0章'])
+        self.assertEqual(outer_cjk_oversized, [])
+
+        nnbsp_text = 'p.\u202f16'
+        nnbsp_width = measure_text(nnbsp_text, size=14)
+        nnbsp_narrow, nnbsp_narrow_widths, nnbsp_narrow_oversized = wrap_text(
+            nnbsp_text, size=14, max_width=20,
+        )
+        self.assertEqual(nnbsp_narrow, [nnbsp_text])
+        self.assertEqual(nnbsp_narrow_widths, [nnbsp_width])
+        self.assertEqual(nnbsp_narrow_oversized, [(nnbsp_text, nnbsp_width)])
+
+        nnbsp_lines, _widths, nnbsp_oversized = wrap_text(nnbsp_text, size=14, max_width=29.7)
+        self.assertEqual(nnbsp_lines, [nnbsp_text])
+        self.assertEqual(nnbsp_oversized, [])
+
+        french_lines, _widths, french_oversized = wrap_text('mot\u202f!', size=14, max_width=100)
+        self.assertEqual(french_lines, ['mot\u202f!'])
+        self.assertEqual(french_oversized, [])
+
+        figure_text = '1\u2007000'
+        figure_width = measure_text(figure_text, size=14)
+        figure_lines, _widths, figure_oversized = wrap_text(figure_text, size=14, max_width=20)
+        self.assertEqual(figure_lines, [figure_text])
+        self.assertEqual(figure_oversized, [(figure_text, figure_width)])
+
+        korean_lines, _widths, korean_oversized = wrap_text(
+            '한국어\u00a0단어 다음', size=14, max_width=90,
+        )
+        self.assertEqual(korean_lines, ['한국어\u00a0단어', '다음'])
+        self.assertEqual(korean_oversized, [])
+
+        cjk_hangul_lines, _widths, cjk_hangul_oversized = wrap_text(
+            '甲乙丙\u00a0한', size=14, max_width=36,
+        )
+        self.assertEqual(cjk_hangul_lines, ['甲乙', '丙\u00a0한'])
+        self.assertEqual(cjk_hangul_oversized, [])
+
+    def test_combining_marks_and_punctuation_edges_around_spaces(self) -> None:
+        # Ordinary control whitespace before a combining mark collapses before
+        # clustering so raw CRLF / form-feed never leaks into XML output.
+        for raw in ('a\r\n\u0301b', 'a\f\u0301b'):
+            with self.subTest(raw=raw):
+                lines, _widths, oversized = wrap_text(raw, size=14, max_width=100)
+                self.assertEqual(lines, ['a \u0301b'])
+                self.assertEqual(oversized, [])
+                cli = subprocess.run(
+                    [
+                        sys.executable, str(SCRIPT), 'wrap', '--stdin',
+                        '--max-width', '100', '--x', '0', '--dy', '14',
+                        '--size', '14', '--y', '20',
+                    ],
+                    input=f'{raw}\n',
+                    capture_output=True,
+                    text=True,
+                    encoding='utf-8',
+                    check=False,
+                )
+                self.assertEqual(cli.returncode, 0, cli.stderr)
+                self.assertEqual(ET.fromstring(cli.stdout.strip()).text, 'a \u0301b')
+
+        # Non-breaking spaces carrying combining marks or join controls still
+        # glue both sides.
+        for sample in ('a\u00a0\u0301b', 'a\u202f\u200db', 'a\u2007\u034fb'):
+            with self.subTest(sample=sample):
+                expected_width = measure_text(sample, size=14)
+                lines, widths, oversized = wrap_text(sample, size=14, max_width=15)
+                self.assertEqual(lines, [sample])
+                self.assertEqual(widths, [expected_width])
+                self.assertEqual(oversized, [(sample, expected_width)])
+
+        # Closing punctuation after ordinary spaces plus explicit non-breaking
+        # spaces stays attached to the preceding visible unit.
+        for sample, width, expected in (
+            ('mot \u202f!', 27, ['mot \u202f!']),
+            ('mot \u00a0 \u202f!', 28, ['mot \u00a0 \u202f!']),
+            ('mot \u202f\u200e!', 28, ['mot \u202f\u200e!']),
+            ('甲 \u00a0，乙', 30, ['甲 \u00a0，', '乙']),
+            ('“甲”“乙”', 45, ['“甲”', '“乙”']),
+        ):
+            with self.subTest(sample=sample):
+                lines, _widths, _oversized = wrap_text(sample, size=14, max_width=width)
+                self.assertEqual(lines, expected)
+
+        # Opening punctuation and preferred CJK clause breaks see past trailing
+        # explicit non-breaking spaces and variation selectors on punctuation.
+        for paren_sample, max_width in (
+            ('(\u00a0 b)', 14),
+            ('(\u00a0\u0301 b)', 14),
+            ('（\ufe00\u00a0 甲）', 21),
+        ):
+            with self.subTest(paren_sample=paren_sample):
+                paren_lines, _widths, _oversized = wrap_text(
+                    paren_sample, size=14, max_width=max_width,
+                )
+                self.assertEqual(paren_lines, [paren_sample])
+
+        for clause_sample, first_line in (
+            ('甲乙丙丁，\u00a0 戊己庚辛', '甲乙丙丁，\u00a0'),
+            ('甲乙丙丁，\u00a0\u0301 戊己庚辛', '甲乙丙丁，\u00a0\u0301'),
+            ('甲乙丙丁，\ufe00\u00a0 戊己庚辛', '甲乙丙丁，\ufe00\u00a0'),
+        ):
+            with self.subTest(clause_sample=clause_sample):
+                clause_lines, _widths, clause_oversized = wrap_text(
+                    clause_sample, size=14, max_width=96,
+                )
+                self.assertEqual(clause_lines, [first_line, '戊己庚辛'])
+                self.assertEqual(clause_oversized, [])
+
+        # Arabic localized percent numbers (including decimal separator,
+        # leading sign, currency prefix, and trailing Arabic letter mark) stay
+        # atomic across NBSP.
+        for sample, max_width in (
+            ('نمو\u00a0١٢٪', 37),
+            ('نمو\u00a0١٢٫٥٪', 42),
+            ('نمو\u00a0١٢٪\u061c', 42),
+            ('إجمالي\u00a0-١٢٪', 50),
+            ('إجمالي\u00a0\u061c-١٢٪', 50),
+            ('USD\u00a0\u200e123', 40),
+            ('Budget\u00a0$125', 50),
+            ('Delta\u00a0-$125', 50),
+            ('\u200e−\u200e$۱۲۵٫۰۰', 65),
+            ('12\u200e%\u200e', 40),
+            ('-$\u00a0125,00', 53),
+            ('125\u00a0$US', 32),
+            ('125\u00a0US$', 32),
+            ('US$\u00a0125', 32),
+            ('US$125', 32),
+            ('-US$125.00', 69),
+            ('S/\u00a0125.00', 51),
+            ('€\u00a0125,00-', 50),
+            ('Only\u00a0$.99', 30),
+        ):
+            with self.subTest(sample=sample):
+                expected_width = measure_text(sample, size=14)
+                lines, _widths, oversized = wrap_text(sample, size=14, max_width=max_width)
+                self.assertEqual(lines, [sample])
+                self.assertEqual(oversized, [(sample, expected_width)])
+
+        cjk_currency_lines, _widths, cjk_currency_oversized = wrap_text(
+            '预算$125', size=14, max_width=40,
+        )
+        self.assertEqual(cjk_currency_lines, ['预算', '$125'])
+        self.assertEqual(cjk_currency_oversized, [])
+
+        fullwidth_yen_lines, _widths, fullwidth_yen_oversized = wrap_text(
+            '现价\u00a0￥899', size=14, max_width=38,
+        )
+        self.assertEqual(fullwidth_yen_lines, ['现', '价\u00a0￥899'])
+        self.assertEqual(len(fullwidth_yen_oversized), 1)
+
+        soft_hyphen_lines, _widths, soft_hyphen_oversized = wrap_text(
+            'con\u00adcrete', size=24, max_width=72,
+        )
+        self.assertEqual(soft_hyphen_lines, ['con\u00ad', 'crete'])
+        self.assertEqual(soft_hyphen_oversized, [])
+
+        # Leading directional marks after an ordinary space stay with the
+        # following token instead of pulling onto the preceding line.
+        for sample, max_width, expected in (
+            ('USD \u200e123', 32, ['USD', '\u200e123']),
+            ('USD \u061c-١٢', 32, ['USD', '\u061c-١٢']),
+        ):
+            with self.subTest(sample=sample):
+                lines, _widths, oversized = wrap_text(sample, size=14, max_width=max_width)
+                self.assertEqual(lines, expected)
+                self.assertEqual(oversized, [])
 
 
 class TextMeasureTests(unittest.TestCase):
@@ -131,6 +436,27 @@ class TextMeasureTests(unittest.TestCase):
                     measure_text(text, size=16, family=family, include_headroom=False),
                     crude,
                 )
+
+    def test_cjk_latin_advances_match_unscaled_hmtx(self) -> None:
+        from svg_to_pptx.drawingml.utils import get_font_advances
+
+        # Sum of hmtx advances at 40px, without kerning or frame headroom.
+        for family, weight, expected in (
+            ('Microsoft YaHei', 'normal', 503.49609375),
+            ('Microsoft YaHei', 'bold', 526.015625),
+            ('Microsoft YaHei Light', 'normal', 480.13671875),
+            ('SimSun', 'normal', 460.0),
+            ('DengXian', 'normal', 441.42578125),
+            ('DengXian', 'bold', 461.50390625),
+            ('DengXian Light', 'normal', 432.578125),
+        ):
+            with self.subTest(family=family, weight=weight):
+                advances = get_font_advances(family, weight)
+                self.assertTrue({chr(n) for n in range(32, 127)} <= advances.keys())
+                self.assertTrue(set('¥€£–—·\u00a0“”‘’…') <= advances.keys())
+                width = measure_text('FY2026 Cloud FinOps 43%', size=40, family=family,
+                                     weight=weight, include_headroom=False)
+                self.assertLess(abs(width / expected - 1), 0.005)
 
     def test_bundled_families_use_each_run_style(self) -> None:
         # Sum of the supplied A, i, W, and e-acute advances in each face.
@@ -460,6 +786,129 @@ class TextMeasureTests(unittest.TestCase):
 
 
 
+class Utf8StdinTests(unittest.TestCase):
+    def _cp936_env(self) -> dict[str, str]:
+        env = dict(os.environ)
+        env['PYTHONIOENCODING'] = 'cp936:strict'
+        return env
+
+    def test_text_measure_stdin_decodes_utf8_under_cp936_child_locale(self) -> None:
+        phrase = '季度营收增长分析'
+        positional = _run_cli('measure', phrase, '--size', '24')
+        self.assertEqual(positional.returncode, 0, positional.stderr)
+
+        piped_measure = subprocess.run(
+            [sys.executable, str(SCRIPT), 'measure', '--stdin', '--size', '24'],
+            input=f'{phrase}\n'.encode('utf-8'),
+            capture_output=True,
+            env=self._cp936_env(),
+            check=False,
+        )
+        self.assertEqual(piped_measure.returncode, 0, piped_measure.stderr.decode('utf-8', 'replace'))
+        self.assertEqual(piped_measure.stdout.decode('utf-8'), positional.stdout)
+
+        long_phrase = '季度营收增长分析与下一阶段的重点工作安排'
+        wrap_pos = _run_cli(
+            'wrap', long_phrase, '--max-width', '200', '--x', '0', '--dy', '30',
+            '--size', '24', '--y', '40',
+        )
+        self.assertEqual(wrap_pos.returncode, 0, wrap_pos.stderr)
+
+        piped_wrap = subprocess.run(
+            [
+                sys.executable, str(SCRIPT), 'wrap', '--stdin',
+                '--max-width', '200', '--x', '0', '--dy', '30', '--size', '24', '--y', '40',
+            ],
+            input=f'{long_phrase}\n'.encode('utf-8'),
+            capture_output=True,
+            env=self._cp936_env(),
+            check=False,
+        )
+        self.assertEqual(piped_wrap.returncode, 0, piped_wrap.stderr.decode('utf-8', 'replace'))
+        self.assertEqual(piped_wrap.stdout.decode('utf-8'), wrap_pos.stdout)
+
+        for sample in ('A & p.\u00a016', 'a\r\n\u0301b'):
+            with self.subTest(sample=sample):
+                proc = subprocess.run(
+                    [
+                        sys.executable, str(SCRIPT), 'wrap', '--stdin', '--json',
+                        '--max-width', '100', '--x', '0', '--dy', '14', '--size', '14',
+                    ],
+                    input=f'{sample}\n'.encode('utf-8'),
+                    capture_output=True,
+                    env=self._cp936_env(),
+                    check=False,
+                )
+                self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8', 'replace'))
+                payload = json.loads(proc.stdout.decode('utf-8'))
+                expected = 'a \u0301b' if '\r\n' in sample else sample
+                self.assertEqual(payload['lines'], [expected])
+
+    def test_text_measure_stdin_rejects_invalid_utf8_bytes(self) -> None:
+        for subcommand in (
+            ['measure', '--stdin', '--size', '14'],
+            ['wrap', '--stdin', '--max-width', '100', '--x', '0', '--dy', '14', '--size', '14'],
+        ):
+            with self.subTest(subcommand=subcommand[0]):
+                proc = subprocess.run(
+                    [sys.executable, str(SCRIPT), *subcommand],
+                    input=b'A\xffB\n',
+                    capture_output=True,
+                    check=False,
+                )
+                self.assertNotEqual(proc.returncode, 0)
+                self.assertEqual(proc.stdout, b'')
+                self.assertIn('--stdin expects UTF-8', proc.stderr.decode('utf-8', 'replace'))
+
+    def test_preset_shape_batch_stdin_decodes_strict_utf8_under_cp936(self) -> None:
+        preset_script = SCRIPTS_DIR / 'preset_shape_svg.py'
+        payload = json.dumps(
+            [{
+                'preset': 'rightArrow',
+                'id': 'step-1',
+                'name': '季度趋势',
+                'frame': [160, 210, 320, 112],
+                'fill': '#2563EB',
+                'stroke': 'none',
+            }],
+            ensure_ascii=False,
+        ).encode('utf-8')
+        valid = subprocess.run(
+            [sys.executable, str(preset_script), 'render-batch', '--input', '-'],
+            input=payload,
+            capture_output=True,
+            env=self._cp936_env(),
+            check=False,
+        )
+        self.assertEqual(valid.returncode, 0, valid.stderr.decode('utf-8', 'replace'))
+        self.assertIn('data-pptx-shape-name="季度趋势"', valid.stdout.decode('utf-8'))
+
+        invalid_payload = payload.replace('季度趋势'.encode('utf-8'), b'A\xffB')
+        invalid = subprocess.run(
+            [sys.executable, str(preset_script), 'render-batch', '--input', '-'],
+            input=invalid_payload,
+            capture_output=True,
+            check=False,
+        )
+        self.assertNotEqual(invalid.returncode, 0)
+        self.assertEqual(invalid.stdout, b'')
+
+    def test_configure_utf8_stdio_leaves_interactive_stdin_encoding_intact(self) -> None:
+        calc_script = SCRIPTS_DIR / 'svg_position_calculator.py'
+        gbk_input = '1\n中文:1,甲乙:2\n\n0\n'.encode('cp936')
+        proc = subprocess.run(
+            [sys.executable, str(calc_script), 'interactive'],
+            input=gbk_input,
+            capture_output=True,
+            env=self._cp936_env(),
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr.decode('utf-8', 'replace'))
+        out = proc.stdout.decode('utf-8', 'replace')
+        self.assertIn('中文', out)
+        self.assertIn('甲乙', out)
+
+
 class MonospaceFamilyHintTests(unittest.TestCase):
     def test_proportional_families_with_mono_or_code_letters_stay_proportional(self) -> None:
         from svg_to_pptx.drawingml.elements import _monospace_advance_em
@@ -470,6 +919,149 @@ class MonospaceFamilyHintTests(unittest.TestCase):
         for family in ('Victor Mono', 'Source Code Pro'):
             with self.subTest(family=family):
                 self.assertIsNotNone(_monospace_advance_em({'font_family': family}))
+
+
+class CjkMixedWrapRegressionTests(unittest.TestCase):
+    def test_cjk_square_unit_uses_fullwidth_and_ea_font_slot(self) -> None:
+        from svg_to_pptx.drawingml.utils import (
+            is_cjk_char,
+            parse_font_family,
+            resolve_text_run_fonts,
+        )
+
+        self.assertTrue(is_cjk_char('㎡'))
+        self.assertTrue(is_cjk_char('㎢'))
+        fonts = parse_font_family('Consolas, Microsoft YaHei, monospace')
+        resolved = resolve_text_run_fonts('32,293㎡', fonts)
+        self.assertEqual(resolved['latin'], 'Consolas')
+        self.assertEqual(resolved['ea'], 'Microsoft YaHei')
+        widths = estimate_text_cluster_widths(
+            '32,293㎡', 34.0, 'bold', font_family='Consolas, Microsoft YaHei, monospace',
+        )
+        self.assertAlmostEqual(widths[-1], 34.0)
+
+    def test_latin_advance_resolution_matches_drawingml_slot_regardless_of_stack_order(self) -> None:
+        w1 = measure_text('OMA/SANAA', size=20, family='Microsoft YaHei, Segoe UI', include_headroom=False)
+        w2 = measure_text('OMA/SANAA', size=20, family='Segoe UI, Microsoft YaHei', include_headroom=False)
+        self.assertAlmostEqual(w1, w2, places=3)
+
+    def test_contextual_cjk_quotes_and_name_dot_preserve_pure_latin_punctuation(self) -> None:
+        cn_quote_widths = estimate_text_cluster_widths('“观展”', 20.0, font_family='Microsoft YaHei, Segoe UI')
+        self.assertAlmostEqual(cn_quote_widths[0], 20.0)
+        self.assertAlmostEqual(cn_quote_widths[-1], 20.0)
+
+        en_quote_widths = estimate_text_cluster_widths('“Design”', 20.0, font_family='Microsoft YaHei, Segoe UI')
+        self.assertLess(en_quote_widths[0], 10.0)
+
+        cn_dot_widths = estimate_text_cluster_widths('大卫·格芬', 36.0, font_family='SimSun, Cambria')
+        self.assertGreaterEqual(cn_dot_widths[2], 36.0 * 0.75)
+
+        en_dot_widths = estimate_text_cluster_widths('F011 · F040', 18.0, font_family='Microsoft YaHei, Segoe UI')
+        self.assertLess(en_dot_widths[5], 18.0 * 0.4)
+
+    def test_direct_cjk_latin_switch_adds_headroom_only_on_mixed_nonspace_runs(self) -> None:
+        pure_en_raw = measure_text('design 2026', size=34, family='Arial', include_headroom=False)
+        pure_en = measure_text('design 2026', size=34, family='Arial', include_headroom=True)
+        self.assertAlmostEqual(pure_en, pure_en_raw * 1.06, places=2)
+
+        mixed_raw = measure_text('7座', size=34, family='Consolas, Microsoft YaHei', include_headroom=False)
+        mixed = measure_text('7座', size=34, family='Consolas, Microsoft YaHei', include_headroom=True)
+        self.assertGreater(mixed, mixed_raw * 1.06 + 5.0)
+
+    def test_preserve_multiline_paragraph_gets_headroom_and_end_anchor_stays_aligned(self) -> None:
+        import tempfile
+        import xml.etree.ElementTree as ET
+        from svg_to_pptx.drawingml.converter import convert_svg_to_slide_shapes
+        from svg_to_pptx.drawingml.elements import TEXT_FLOW_PRESERVE
+
+        svg_body = '''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 720" font-family="Microsoft YaHei, Segoe UI">
+          <g id="p11_col" data-pptx-bounds="56 172 356 200">
+            <text x="56" y="278" font-size="20" fill="#2C2A27">安藤忠雄（回游园林）与彼得·卒姆托<tspan x="56" dy="28">（艺术方舟）的静谧秩序。</tspan></text>
+          </g>
+          <g id="p08_kpi" data-pptx-bounds="900 40 324 100">
+            <text x="1224" y="90" font-family="Georgia, SimSun" font-size="34" font-weight="bold" text-anchor="end" fill="#1C1B19">20年 · $7.24亿</text>
+          </g>
+        </svg>'''
+        ns = {'a': 'http://schemas.openxmlformats.org/drawingml/2006/main', 'p': 'http://schemas.openxmlformats.org/presentationml/2006/main'}
+        with tempfile.TemporaryDirectory() as tmp:
+            svg_path = Path(tmp) / 'slide.svg'
+            svg_path.write_text(svg_body, encoding='utf-8')
+            preserve_xml, *_ = convert_svg_to_slide_shapes(
+                str(svg_path), resource_root=Path(tmp), text_flow=TEXT_FLOW_PRESERVE,
+            )
+            reflow_xml, *_ = convert_svg_to_slide_shapes(
+                str(svg_path), resource_root=Path(tmp), text_flow='reflow',
+            )
+
+        p_root = ET.fromstring(preserve_xml)
+        r_root = ET.fromstring(reflow_xml)
+        p_sps = p_root.findall('.//p:sp', ns)
+        r_sps = r_root.findall('.//p:sp', ns)
+        # Preserve multi-line paragraph has wider frame than reflow (which keeps exact constraint)
+        p_para_cx = int(p_sps[0].find('.//a:ext', ns).attrib['cx']) / 9525.0
+        r_para_cx = int(r_sps[0].find('.//a:ext', ns).attrib['cx']) / 9525.0
+        self.assertGreater(p_para_cx, 350.0)
+        self.assertGreater(p_para_cx, r_para_cx + 15.0)
+        # End-anchored text keeps its right edge pinned near x=1224 + padding
+        end_off_x = int(p_sps[1].find('.//a:off', ns).attrib['x']) / 9525.0
+        end_cx = int(p_sps[1].find('.//a:ext', ns).attrib['cx']) / 9525.0
+        self.assertAlmostEqual(end_off_x + end_cx, 1224.0 + 34.0 * 0.04, delta=1.5)
+
+    def test_space_separated_cjk_latin_switches_get_headroom_while_pure_cjk_nbsp_does_not(self) -> None:
+        from svg_to_pptx.drawingml.elements import _estimate_run_width_with_headroom
+
+        # Space-separated CJK<->Latin/symbol runs get 0.18em per non-whitespace script switch
+        w_dot = _estimate_run_width_with_headroom({
+            'text': '感知 · 决策', 'font_size': 14, 'font_family': 'Microsoft YaHei, Segoe UI',
+        })
+        w_date = _estimate_run_width_with_headroom({
+            'text': '2026 年 4 月开幕', 'font_size': 14, 'font_family': 'Microsoft YaHei, Segoe UI',
+        })
+        w_week = _estimate_run_width_with_headroom({
+            'text': '第 1–2 周', 'font_size': 22, 'font_weight': '700', 'font_family': 'SimSun, Cambria',
+        })
+        self.assertGreater(w_dot, 74.0)
+        self.assertGreater(w_date, 116.0)
+        self.assertGreater(w_week, 108.0)
+
+        # Pure CJK separated only by NBSP has zero script switches (no false widening)
+        w_nbsp = _estimate_run_width_with_headroom({
+            'text': '丙\u00a0한', 'font_size': 14, 'font_family': 'Microsoft YaHei, Segoe UI',
+        })
+        self.assertLess(w_nbsp, 36.0)
+
+    def test_cover_and_chapter_roles_inherit_title_family_from_spec_lock(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / 'spec_lock.md').write_text(
+                '<!-- ppt-master-schema: spec-lock/v1 -->\n'
+                '# Execution Lock\n\n'
+                '## typography\n'
+                '- title_family: SimSun, Cambria\n'
+                '- body_family: Microsoft YaHei, Arial\n'
+                '- cover: 58\n'
+                '- chapter: 48\n'
+                '- title: 34\n'
+                '- subtitle: 24\n'
+                '- body: 22\n'
+                '- display: 40\n'
+                '- annotation: 16\n',
+                encoding='utf-8',
+            )
+            result = _run_cli('calibrate', str(project))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = {}
+            for line in result.stdout.splitlines():
+                if ' | ' in line and not line.startswith(('role |', '---')):
+                    parts = [p.strip() for p in line.split('|')]
+                    rows[parts[0]] = parts[1]
+            self.assertEqual(rows['cover'], 'SimSun, Cambria')
+            self.assertEqual(rows['chapter'], 'SimSun, Cambria')
+            self.assertEqual(rows['title'], 'SimSun, Cambria')
+            self.assertEqual(rows['subtitle'], 'SimSun, Cambria')
+            self.assertEqual(rows['body'], 'Microsoft YaHei, Arial')
+            self.assertEqual(rows['display'], 'Microsoft YaHei, Arial')
+            self.assertEqual(rows['annotation'], 'Microsoft YaHei, Arial')
 
 
 if __name__ == '__main__':

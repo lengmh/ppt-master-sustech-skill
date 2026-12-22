@@ -109,17 +109,44 @@ class PptxContentLossTests(unittest.TestCase):
         self.assertIn('\n\nPlain', md)
 
     def test_f25_numbering_jumps_keep_literal_labels(self) -> None:
+        for scheme, marker in (('arabicPeriod', '.'), ('arabicParenR', ')')):
+            with self.subTest(scheme=scheme):
+                prs, shape = self._presentation()
+                for i, number in enumerate((5, 9, 1)):
+                    p = shape.text_frame.paragraphs[0] if i == 0 else shape.text_frame.add_paragraph()
+                    p.text = f'Item {number}'
+                    bullet = OxmlElement('a:buAutoNum')
+                    bullet.set('type', scheme)
+                    bullet.set('startAt', str(number))
+                    p._p.get_or_add_pPr().append(bullet)
+                md = self._convert(prs)
+                for number in (5, 9, 1):
+                    self.assertIn(rf'{number}\{marker} Item {number}', md)
+
+    def test_f25_numbering_jump_escape_is_scoped_to_jumping_list_run(self) -> None:
         prs, shape = self._presentation()
-        for i, number in enumerate((5, 9)):
+        specs = (
+            ('arabicPeriod', 5, 'First jump'),
+            ('arabicPeriod', 9, 'Second jump'),
+            (None, None, 'Separator'),
+            ('arabicParenR', 1, 'Consecutive one'),
+            ('arabicParenR', 2, 'Consecutive two'),
+        )
+        for i, (scheme, start, label) in enumerate(specs):
             p = shape.text_frame.paragraphs[0] if i == 0 else shape.text_frame.add_paragraph()
-            p.text = f'Item {number}'
-            bullet = OxmlElement('a:buAutoNum')
-            bullet.set('type', 'arabicPeriod')
-            bullet.set('startAt', str(number))
-            p._p.get_or_add_pPr().append(bullet)
+            p.text = label
+            p_pr = p._p.get_or_add_pPr()
+            if scheme is None:
+                p_pr.append(OxmlElement('a:buNone'))
+            else:
+                bullet = OxmlElement('a:buAutoNum')
+                bullet.set('type', scheme)
+                bullet.set('startAt', str(start))
+                p_pr.append(bullet)
         md = self._convert(prs)
-        self.assertIn(r'5\. Item 5', md)
-        self.assertIn(r'9\. Item 9', md)
+        self.assertIn(r'5\. First jump', md)
+        self.assertIn(r'9\. Second jump', md)
+        self.assertIn('\n\nSeparator\n\n1) Consecutive one\n2) Consecutive two', md)
 
     def test_f25_layout_inherited_numbering(self) -> None:
         prs = Presentation()
@@ -184,3 +211,98 @@ class PptxContentLossTests(unittest.TestCase):
         choice.append(sp)
         md = self._convert(prs)
         self.assertIn('ratio holds', md)
+
+    def test_office_math_survives_as_latex(self) -> None:
+        a14 = 'http://schemas.microsoft.com/office/drawing/2010/main'
+        m = 'http://schemas.openxmlformats.org/officeDocument/2006/math'
+        mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+
+        def math(display: bool, body: str) -> etree._Element:
+            zone = f'<m:oMathPara><m:oMath>{body}</m:oMath></m:oMathPara>' if display \
+                else f'<m:oMath>{body}</m:oMath>'
+            return etree.fromstring(f'<a14:m xmlns:a14="{a14}" xmlns:m="{m}">{zone}</a14:m>')
+
+        prs, shape = self._presentation()
+        inline = shape.text_frame.paragraphs[0]
+        inline.text = 'ratio '
+        inline._p.append(math(False, '<m:f><m:num><m:r><m:t>a</m:t></m:r></m:num>'
+                                     '<m:den><m:r><m:t>b</m:t></m:r></m:den></m:f>'))
+        inline.add_run().text = ' holds'
+        display = shape.text_frame.add_paragraph()
+        display._p.append(math(True, '<m:sSup><m:e><m:r><m:t>x</m:t></m:r></m:e>'
+                                     '<m:sup><m:r><m:t>2</m:t></m:r></m:sup></m:sSup>'))
+        sp = shape._element
+        wrapper = etree.Element(f'{{{mc}}}AlternateContent', nsmap={'mc': mc, 'a14': a14})
+        choice = etree.SubElement(wrapper, f'{{{mc}}}Choice', Requires='a14')
+        etree.SubElement(wrapper, f'{{{mc}}}Fallback')
+        sp.getparent().replace(sp, wrapper)
+        choice.append(sp)
+        md = self._convert(prs)
+        self.assertIn(r'ratio $\frac{a}{b}$ holds', md)
+        self.assertIn('$$x^2$$', md)
+
+    def _wrap_in_alternate_content(self, element, requires: str, choice_child) -> None:
+        mc = 'http://schemas.openxmlformats.org/markup-compatibility/2006'
+        wrapper = etree.Element(f'{{{mc}}}AlternateContent', nsmap={'mc': mc})
+        choice = etree.SubElement(wrapper, f'{{{mc}}}Choice', Requires=requires)
+        choice.append(choice_child)
+        fallback = etree.SubElement(wrapper, f'{{{mc}}}Fallback')
+        element.getparent().replace(element, wrapper)
+        fallback.append(element)
+
+    def test_unreadable_alternate_content_keeps_its_fallback_picture(self) -> None:
+        from PIL import Image
+
+        prs, shape = self._presentation()
+        shape.text = 'caption'
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'model.png'
+            Image.new('RGB', (40, 40), 'red').save(image)
+            picture = prs.slides[0].shapes.add_picture(str(image), Inches(1), Inches(3))
+        frame = etree.Element('{http://schemas.openxmlformats.org/presentationml/2006/main}graphicFrame')
+        self._wrap_in_alternate_content(picture._element, 'am3d', frame)
+        md = self._convert(prs)
+        self.assertIn('caption', md)
+        self.assertRegex(md, r'!\[[^\]]*\]\([^)]+\.png\)')
+
+    def test_chart_header_uses_the_visible_chart_title(self) -> None:
+        from pptx.chart.data import CategoryChartData
+        from pptx.enum.chart import XL_CHART_TYPE
+
+        prs, _ = self._presentation()
+        data = CategoryChartData()
+        data.categories = ['North']
+        data.add_series('Sales', (3,))
+        chart = prs.slides[0].shapes.add_chart(
+            XL_CHART_TYPE.COLUMN_CLUSTERED, Inches(1), Inches(3), Inches(4), Inches(3), data,
+        ).chart
+        chart.has_title = True
+        chart.chart_title.text_frame.text = 'Revenue by region'
+        md = self._convert(prs)
+        self.assertIn('> [Chart] Revenue by region', md)
+
+    def test_picture_alt_text_becomes_markdown_alt(self) -> None:
+        from PIL import Image
+
+        prs, _ = self._presentation()
+        with tempfile.TemporaryDirectory() as tmp:
+            image = Path(tmp) / 'map.png'
+            Image.new('RGB', (40, 40), 'blue').save(image)
+            picture = prs.slides[0].shapes.add_picture(str(image), Inches(1), Inches(3))
+        picture._element.nvPicPr.cNvPr.set('descr', 'Map of [north] sites')
+        md = self._convert(prs)
+        self.assertIn(r'![Map of \[north\] sites](', md)
+
+    def test_chartex_fallback_text_is_not_read_as_slide_text(self) -> None:
+        prs, shape = self._presentation()
+        shape.text = "This chart isn't available in your version of PowerPoint"
+        frame = etree.fromstring(
+            '<p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
+            'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+            '<a:graphic><a:graphicData uri="http://schemas.microsoft.com/office/drawing/2014/chartex"/>'
+            '</a:graphic></p:graphicFrame>'
+        )
+        self._wrap_in_alternate_content(shape._element, 'cx1', frame)
+        md = self._convert(prs)
+        self.assertNotIn("isn't available", md)
+        self.assertIn('ChartEx', md)

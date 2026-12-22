@@ -16,6 +16,7 @@ import ssl
 import sys
 import tempfile
 import unittest
+from collections import namedtuple
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
@@ -111,7 +112,7 @@ class PublicUrlTests(unittest.TestCase):
                 self.assertEqual([str(ip) for ip in addresses], [host.strip('[]')])
 
     def test_non_http_or_malformed_urls_are_rejected(self) -> None:
-        for url in ('file:///etc/passwd', 'ftp://8.8.8.8/', 'data:text/plain,hello',
+        for url in ('file:///fixture/example.txt', 'ftp://8.8.8.8/', 'data:text/plain,hello',
                     '//8.8.8.8/', 'http:///missing-host', 'http://[::1'):
             with self.subTest(url=url), self.assertRaises(ValueError):
                 web_to_md._validate_public_url(url)
@@ -148,7 +149,7 @@ class PublicUrlTests(unittest.TestCase):
 
     def test_final_url_is_checked_and_response_closed_for_both_backends(self) -> None:
         for use_curl in (False, True):
-            for final_url in ('http://10.0.0.1/private', 'file:///etc/passwd'):
+            for final_url in ('http://10.0.0.1/private', 'file:///fixture/example.txt'):
                 response = Mock(url=final_url)
                 backend = Mock()
                 backend.get.return_value = response
@@ -363,7 +364,7 @@ class TransportBindingTests(unittest.TestCase):
                     patch.dict(web_to_md.os.environ, HTTP_PROXY='http://127.0.0.1:9',
                                HTTPS_PROXY='http://127.0.0.1:9', ALL_PROXY='http://127.0.0.1:9'), \
                     patch('urllib3.connection._ssl_wrap_socket_and_match_hostname',
-                          return_value=SimpleNamespace(socket=sock, is_verified=True)) as tls:
+                          return_value=namedtuple('WrappedSocket', 'socket is_verified')(sock, True)) as tls:
                 response = web_to_md._http_get(f'{scheme}://public.example/')
                 self.assertEqual(response.content, b'public')
                 sock.connect.assert_called_once_with(('8.8.8.8', 443 if scheme == 'https' else 80))

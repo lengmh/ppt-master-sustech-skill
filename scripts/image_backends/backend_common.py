@@ -21,9 +21,14 @@ if __name__ == "__main__":
 
 import base64
 import io
+import math
 import os
+import random
 import re
 import time
+from decimal import Decimal, InvalidOperation
+from email.utils import parsedate_to_datetime
+from fractions import Fraction
 
 import requests
 
@@ -35,6 +40,9 @@ except ImportError:
 
 
 MAX_RETRIES = 3
+# Longest provider-requested wait honored in-process; a longer Retry-After ends
+# the backend's retries and the manifest run instead of blocking for hours.
+MAX_RETRY_WAIT = 300
 RETRY_BASE_DELAY = 10
 RETRY_BACKOFF = 2
 
@@ -56,6 +64,10 @@ _GLOBAL_PERMANENT_ERROR_MARKERS = (
     "insufficient credits",
     "insufficient balance",
     "insufficient_quota",
+    "credit_balance_exhausted",
+    "organization_spend_limit_exceeded",
+    "project_spend_limit_exceeded",
+    "organization_usage_limit_exceeded",
     "exceeded your current quota",
     "payment required",
     "billing is not enabled",
@@ -107,9 +119,18 @@ class _RetryableBackendError(RuntimeError):
 
 def resolve_output_path(prompt: str, output_dir: str = None,
                         filename: str = None, ext: str = ".png") -> str:
-    """Compute the final output file path based on parameters."""
+    """Compute the final output file path based on parameters.
+
+    A real image extension on `filename` wins over the backend's `ext`, so the
+    bytes are written once in the caller's format; dots inside a stem ("v2.5")
+    stay part of the name.
+    """
     if filename:
-        file_name = os.path.splitext(filename)[0]
+        stem, suffix = os.path.splitext(filename)
+        if suffix.lower() in EXT_TO_PIL_FORMAT:
+            file_name, ext = stem, suffix
+        else:
+            file_name = filename
     else:
         safe = "".join(c for c in prompt if c.isalnum() or c in (" ", "_")).rstrip()
         safe = safe.replace(" ", "_").lower()[:30]
@@ -288,7 +309,16 @@ def save_image_bytes(image_bytes: bytes, path: str, content_type: str = None) ->
                     if image is not source:
                         image.close()
                     image = converted
-            image.save(path, format=target_format)
+            elif target_format == "WEBP" and (
+                "A" in image.getbands()
+                or "transparency" in getattr(image, "info", {})
+            ) and image.mode != "RGBA":
+                converted = image.convert("RGBA")
+                if image is not source:
+                    image.close()
+                image = converted
+            save_options = {"quality": 90, "optimize": True} if target_format == "JPEG" else {}
+            image.save(path, format=target_format, **save_options)
         finally:
             if image is not source:
                 image.close()
@@ -298,6 +328,74 @@ def save_image_bytes(image_bytes: bytes, path: str, content_type: str = None) ->
     print(f"  File saved to: {path}")
     report_resolution(path)
     return path
+
+
+_HEIF_BRANDS = {
+    b"heic", b"heix", b"hevc", b"hevx",
+    b"heim", b"heis", b"hevm", b"hevs",
+    b"mif1", b"msf1",
+}
+
+
+def _has_heif_signature(header: bytes) -> bool:
+    """Return True when bytes start with an ISO BMFF ftyp box naming a HEIC/HEIF brand."""
+    if len(header) < 12 or header[4:8] != b"ftyp":
+        return False
+    box_size = int.from_bytes(header[:4], "big")
+    if box_size == 1:
+        if len(header) < 20:
+            return False
+        box_size = int.from_bytes(header[8:16], "big")
+        brand_offset = 16
+    else:
+        brand_offset = 8
+    limit = len(header) if box_size == 0 else min(len(header), box_size)
+    if limit < brand_offset + 4:
+        return False
+    if header[brand_offset:brand_offset + 4] in _HEIF_BRANDS:
+        return True
+    for pos in range(brand_offset + 8, limit - 3, 4):
+        if header[pos:pos + 4] in _HEIF_BRANDS:
+            return True
+    return False
+
+
+def validate_reference_image(path: str, *, field_name: str = "reference_image") -> str:
+    """Require an existing non-empty file that looks like a readable image."""
+    image_path = Path(path)
+    if not image_path.is_file():
+        raise FileNotFoundError(f"{field_name} file not found: {path}")
+    try:
+        with open(image_path, "rb") as f:
+            header = f.read(64)
+    except OSError as exc:
+        raise ValueError(f"{field_name} could not be read: {path}: {exc}") from exc
+    if not header:
+        raise ValueError(f"{field_name} must be an image file (file is empty): {path}")
+    if _has_heif_signature(header):
+        return str(image_path)
+    if HAS_PIL:
+        try:
+            with PILImage.open(image_path):
+                return str(image_path)
+        except (OSError, ValueError, SyntaxError) as exc:
+            raise ValueError(
+                f"{field_name} must be an image file, got {path}"
+            ) from exc
+    if detect_image_extension(header) is not None:
+        return str(image_path)
+    raise ValueError(f"{field_name} must be an image file, got {path}")
+
+
+def validate_image_bytes(image_bytes: bytes) -> None:
+    """Decode the result before a bad or truncated response can overwrite an output."""
+    if not HAS_PIL:
+        raise RuntimeError("Install Pillow to verify generated images: pip install Pillow")
+    try:
+        with PILImage.open(io.BytesIO(image_bytes)) as image:
+            image.load()
+    except (OSError, ValueError, SyntaxError, PILImage.DecompressionBombError):
+        raise ValueError("The generated image is empty, damaged or unreadable.") from None
 
 
 def validate_image_file(path: str) -> str:
@@ -325,10 +423,140 @@ def report_resolution(path: str) -> None:
     """Try to report image resolution using PIL."""
     if HAS_PIL:
         try:
-            img = PILImage.open(path)
-            print(f"  Resolution:   {img.size[0]}x{img.size[1]}")
+            with PILImage.open(path) as img:
+                print(f"  Resolution:   {img.size[0]}x{img.size[1]}")
         except Exception:
             pass
+
+
+TIER_PIXELS = {
+    "512px": 512 * 512,
+    "1K": 1024 * 1024,
+    "2K": 2048 * 2048,
+    "4K": 4096 * 4096,
+}
+
+
+def parse_aspect_ratio(value) -> Fraction:
+    """Parse any positive `W:H` (integers or decimals, e.g. `7:2`, `1.85:1`) exactly."""
+    text = str(value).strip()
+    parts = text.split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid aspect ratio '{value}'. Expected W:H, e.g. 16:9 or 1.85:1.")
+    try:
+        width, height = (Fraction(Decimal(part.strip())) for part in parts)
+    except (InvalidOperation, ValueError, OverflowError) as exc:
+        raise ValueError(
+            f"Invalid aspect ratio '{value}'. Expected W:H with positive numbers."
+        ) from exc
+    if width <= 0 or height <= 0:
+        raise ValueError(f"Invalid aspect ratio '{value}'. Both sides must be positive.")
+    return width / height
+
+
+def _log_ratio(ratio: Fraction) -> float:
+    """Natural log of a ratio that stays finite for any exact W:H, however extreme."""
+    return math.log(ratio.numerator) - math.log(ratio.denominator)
+
+
+def bounded_ratio(value) -> float:
+    """Return a W:H (string or Fraction) as a float clamped to 1e-6..1e6 for size math."""
+    ratio = parse_aspect_ratio(value) if isinstance(value, str) else Fraction(value)
+    return float(min(max(ratio, Fraction(1, 10**6)), Fraction(10**6)))
+
+
+def match_aspect_ratio(value, choices) -> str | None:
+    """Return the choice numerically equal to `value` (`32:18` matches `16:9`), else None."""
+    target = parse_aspect_ratio(value)
+    for choice in choices:
+        if parse_aspect_ratio(choice) == target:
+            return choice
+    return None
+
+
+def nearest_aspect_ratio(value, choices) -> str:
+    """Return the choice whose ratio is closest to `value` on a log scale."""
+    exact = match_aspect_ratio(value, choices)
+    if exact is not None:
+        return exact
+    target = _log_ratio(parse_aspect_ratio(value))
+    return min(choices, key=lambda choice: abs(_log_ratio(parse_aspect_ratio(choice)) - target))
+
+
+def fit_size(
+    ratio,
+    *,
+    pixels: int,
+    step: int = 1,
+    min_edge: int = 1,
+    max_edge: int | None = None,
+    min_pixels: int | None = None,
+    max_pixels: int | None = None,
+    max_ratio: float | None = None,
+) -> tuple[int, int]:
+    """
+    Compute a legal `(width, height)` for any ratio under a model's size rules.
+
+    The ratio is clamped to what `max_ratio` and the edge limits allow (orientation
+    kept), the pixel budget is clamped into `[min_pixels, max_pixels]`, and both
+    edges are rounded to `step`. Raises ValueError only when the rules themselves
+    admit no size.
+    """
+    r = bounded_ratio(ratio)
+    limit = max_ratio or math.inf
+    lo_edge = math.ceil(min_edge / step) * step
+    hi_edge = math.floor(max_edge / step) * step if max_edge else None
+    if hi_edge:
+        limit = min(limit, hi_edge / lo_edge)
+    r = min(max(r, 1 / limit), limit)
+
+    budget = pixels
+    if min_pixels:
+        budget = max(budget, min_pixels)
+    if max_pixels:
+        budget = min(budget, max_pixels)
+    width, height = math.sqrt(budget * r), math.sqrt(budget / r)
+    short, long_ = min(width, height), max(width, height)
+    if short < lo_edge:
+        long_, short = long_ * lo_edge / short, lo_edge
+    if hi_edge and long_ > hi_edge:
+        short, long_ = short * hi_edge / long_, hi_edge
+
+    def snap(edge: float) -> int:
+        snapped = max(lo_edge, round(edge / step) * step)
+        return min(snapped, hi_edge) if hi_edge else snapped
+
+    short, long_ = snap(short), snap(long_)
+    while max_pixels and short * long_ > max_pixels and short > lo_edge:
+        long_ -= step
+        short = snap(long_ / r if r >= 1 else long_ * r)
+    while min_pixels and short * long_ < min_pixels and (not hi_edge or long_ < hi_edge):
+        long_ += step
+        short = snap(long_ / r if r >= 1 else long_ * r)
+    # Rounding can push a clamped ratio just past the limit; pull it back inside.
+    while long_ / short > limit:
+        widened = short + step
+        if (not max_pixels or widened * long_ <= max_pixels) and (not hi_edge or widened <= hi_edge):
+            short = widened
+        else:
+            long_ -= step
+
+    width, height = (long_, short) if r >= 1 else (short, long_)
+    area = width * height
+    if (max_pixels and area > max_pixels) or (min_pixels and area < min_pixels) or long_ / short > limit:
+        raise ValueError(
+            f"No legal size for ratio {ratio} under the model's limits "
+            f"(got {width}x{height}, pixels {min_pixels}-{max_pixels})."
+        )
+    return width, height
+
+
+def note_aspect_ratio(requested, actual) -> None:
+    """Print the adaptation when the output ratio differs from the requested one by >1%."""
+    drift = _log_ratio(parse_aspect_ratio(actual)) - _log_ratio(parse_aspect_ratio(requested))
+    if abs(drift) > math.log(1.01):
+        print(f"  Ratio:        requested {requested} -> output {actual} "
+              "(nearest the model allows; crop downstream)")
 
 
 def normalize_image_size(image_size: str) -> str:
@@ -355,8 +583,29 @@ def _error_status_code(exc: Exception) -> int | None:
         if isinstance(value, str) and value.isdigit():
             return int(value)
 
-    match = _HTTP_ERROR_STATUS.search(str(exc))
+    match = _HTTP_ERROR_STATUS.search(_error_text_for_classification(exc))
     return int(match.group(1)) if match else None
+
+
+def safe_print(text: str) -> None:
+    """Print text without raising UnicodeEncodeError on narrow stdout encodings."""
+    try:
+        print(text)
+    except UnicodeEncodeError:
+        print(text.encode("ascii", errors="replace").decode("ascii"))
+
+
+def _error_text_for_classification(exc: Exception) -> str:
+    """Return lowercased exception text without injected diagnostic tags."""
+    seen: set[int] = set()
+    cur: Exception | None = exc
+    while cur is not None and id(cur) not in seen:
+        seen.add(id(cur))
+        raw = getattr(cur, "_classification_text", None)
+        if isinstance(raw, str):
+            return raw.lower()
+        cur = cur.__cause__
+    return str(exc).lower()
 
 
 def is_global_permanent_error(exc: Exception) -> bool:
@@ -372,7 +621,7 @@ def is_global_permanent_error(exc: Exception) -> bool:
     if error_name in _GLOBAL_PERMANENT_ERROR_TYPES:
         return True
 
-    err_str = str(exc).lower()
+    err_str = _error_text_for_classification(exc)
     return any(marker in err_str for marker in _GLOBAL_PERMANENT_ERROR_MARKERS)
 
 
@@ -397,7 +646,7 @@ def is_permanent_error(exc: Exception) -> bool:
     if error_name in _ITEM_PERMANENT_ERROR_TYPES:
         return True
 
-    err_str = str(exc).lower()
+    err_str = _error_text_for_classification(exc)
     return any(marker in err_str for marker in _ITEM_PERMANENT_ERROR_MARKERS)
 
 
@@ -406,7 +655,7 @@ def is_rate_limit_error(exc: Exception) -> bool:
     if is_permanent_error(exc):
         return False
 
-    err_str = str(exc).lower()
+    err_str = _error_text_for_classification(exc)
     status_code = getattr(exc, "status_code", None)
     error_code = getattr(exc, "code", None)
     response = getattr(exc, "response", None)
@@ -431,20 +680,72 @@ def is_rate_limit_error(exc: Exception) -> bool:
     )
 
 
-def retry_delay(attempt: int, rate_limited: bool) -> int:
-    """Return the retry delay for a given attempt."""
+def retry_after_seconds(exc: Exception | None) -> int | None:
+    """Return the server-requested wait on `exc` or any error it was raised from."""
+    seen = set()
+    while exc is not None and id(exc) not in seen:
+        seen.add(id(exc))
+        retry_after = getattr(exc, "retry_after", None)
+        if retry_after is not None:
+            return retry_after
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+_rate_limits_deferred = False
+
+
+def defer_rate_limits(enabled: bool) -> None:
+    """Make every backend hand rate limits straight back to its caller.
+
+    The manifest runner owns rate-limit recovery (halve concurrency, honour
+    Retry-After, bounded requeue); a backend retrying the same 429 underneath
+    it only multiplies requests and delays that reaction.
+    """
+    global _rate_limits_deferred
+    _rate_limits_deferred = enabled
+
+
+def retry_delay(attempt: int, rate_limited: bool, exc: Exception = None) -> int:
+    """Return the retry delay for a given attempt.
+
+    A server-provided Retry-After (kept on `exc` by `http_error`) wins; otherwise
+    rate limits back off exponentially with jitter. A Retry-After beyond
+    MAX_RETRY_WAIT re-raises `exc`: retrying early only burns requests, so the
+    caller (the manifest runner) decides to stop instead. Under
+    `defer_rate_limits(True)` every rate limit re-raises `exc` the same way.
+    """
+    if rate_limited and _rate_limits_deferred and exc is not None:
+        raise exc
+    retry_after = retry_after_seconds(exc)
+    if retry_after is not None:
+        if retry_after > MAX_RETRY_WAIT:
+            raise exc
+        return retry_after
     if rate_limited:
-        return RETRY_BASE_DELAY * (RETRY_BACKOFF ** attempt)
+        delay = RETRY_BASE_DELAY * (RETRY_BACKOFF ** attempt)
+        return delay + random.randint(0, delay // 4)
     return 5
 
 
-def download_image(url: str, path: str, headers: dict = None, timeout: int = 180) -> str:
-    """Download an image URL and save it to disk."""
+def download_image(url: str, path: str, headers: dict = None, timeout: int = 180,
+                   *, verify_image: bool = False, public_only: bool = False) -> str:
+    """Download an image, optionally restricting direct URLs to public hosts."""
+    if public_only:
+        from public_http import get
+    else:
+        get = requests.get
     try:
-        response = requests.get(url, headers=headers or {}, timeout=timeout)
+        response = get(url, headers=headers or {}, timeout=timeout)
         response.raise_for_status()
     except requests.RequestException as exc:
         raise _RetryableBackendError(f"Image download failed: {exc}") from exc
+    if public_only:
+        media_type = response.headers.get("Content-Type", "").partition(";")[0].strip().lower()
+        if media_type and not media_type.startswith("image/") and media_type != "application/octet-stream":
+            raise ValueError(f"Expected a direct image URL, received Content-Type {media_type!r}")
+    if verify_image:
+        validate_image_bytes(response.content)
     return save_image_bytes(
         response.content,
         path,
@@ -461,12 +762,39 @@ def require_api_key(*candidates: str, message: str) -> str:
     raise ValueError(message)
 
 
+def _parse_retry_after(headers) -> int | None:
+    """Read Retry-After (seconds or HTTP date) or retry-after-ms as whole seconds."""
+    if not headers:
+        return None
+    millis = headers.get("retry-after-ms")
+    if isinstance(millis, str) and millis:
+        try:
+            return max(0, math.ceil(float(millis) / 1000))
+        except (ValueError, OverflowError):
+            pass
+    value = headers.get("retry-after")
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        return max(0, math.ceil(float(value)))
+    except (ValueError, OverflowError):
+        pass
+    try:
+        retry_at = parsedate_to_datetime(value)
+    except (TypeError, ValueError):
+        return None
+    return max(0, math.ceil(retry_at.timestamp() - time.time()))
+
+
 def http_error(response: requests.Response, label: str) -> RuntimeError:
     """Convert an HTTP response into a readable RuntimeError."""
     body = response.text.strip()
     if len(body) > 500:
         body = body[:500] + "..."
-    return RuntimeError(f"{label} failed ({response.status_code}): {body}")
+    error = RuntimeError(f"{label} failed ({response.status_code}): {body}")
+    error.retry_after = _parse_retry_after(getattr(response, "headers", None))
+    error._classification_text = str(error)
+    return error
 
 
 def poll_json(

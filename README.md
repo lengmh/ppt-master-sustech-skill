@@ -11,7 +11,7 @@
   <a href="https://github.com/lengmh/ppt-master-sustech-skill/releases"><img alt="release" src="https://img.shields.io/github/v/release/lengmh/ppt-master-sustech-skill?style=flat-square&amp;label=release"></a>
   <a href="https://github.com/lengmh/ppt-master-sustech-skill/stargazers"><img alt="stars" src="https://img.shields.io/github/stars/lengmh/ppt-master-sustech-skill?style=flat-square&amp;label=stars"></a>
   <a href="LICENSE"><img alt="license: MIT" src="https://img.shields.io/badge/license-MIT-7cb342?style=flat-square"></a>
-  <a href="RELEASE_META.json"><img alt="upstream" src="https://img.shields.io/badge/upstream-ppt--master%20v6.7.3-f59e0b?style=flat-square"></a>
+  <a href="RELEASE_META.json"><img alt="upstream" src="https://img.shields.io/badge/upstream-ppt--master%20v8.0.0-f59e0b?style=flat-square"></a>
 </p>
 
 <p align="center">
@@ -34,16 +34,16 @@
 
 | 项目 | 信息 |
 |---|---|
-| 当前版本 | `r6.7.3-v0.4.0` |
-| 对应上游 | `hugohe3/ppt-master@v6.7.3` |
+| 当前源码版本 | `r8.0.0-v0.4.0` |
+| 对应上游 | `hugohe3/ppt-master@v8.0.0`，含标签后两次更新，截止 `eb2f1209` |
 | 下载 | [GitHub Releases](https://github.com/lengmh/ppt-master-sustech-skill/releases) |
 
 ## 功能亮点
 
 - 支持 PDF、DOCX、PPTX、网页、Markdown、Excel 等多种输入源，并自动整理为统一的 Markdown 与转换结果。
-- 通过 `design_spec.md` 和 `spec_lock.md` 固化设计方向与执行约束，减少多轮生成中的样式漂移。
+- 默认使用 Quick 模式，直接根据材料和指定约束生成演示稿。需要先确认大纲、选择模板或实时预览时，使用 Guided 模式，由 `design_spec.md` 编译出 `spec_lock.md`。
 - 采用 SVG-first 页面构建流程，在保持视觉质量的同时导出可编辑 PPTX。
-- 可在浏览器中预览、直接编辑和标注页面，并分阶段确认设计方向、设计系统、图像策略与执行选项；确认界面包含日文文案。
+- 可在浏览器中预览、直接编辑和标注页面。Guided 模式先确认项目与模板，再设置约束；未指定的维度保持自由。
 - 可通过 source-preserving Edit Native PPTX 路径填充或局部编辑现有演示稿，并处理备注、音频、计时和转场增强。
 - 可按需生成原生可编辑表格与图表，同时生成配套工作簿，并检查图表显示和负值配色等细节。
 - 提供 `brand / style / layout / deck` 四类模板工作区，便于复用和管理模板页、图片及图标资产。
@@ -54,11 +54,11 @@
 
 ## SUSTech 增强
 
-在上游 v6.7.3 基础上，本版本进一步提供：
+在上游 v8.0.0 基础上，本版本进一步提供：
 
 - 轻量 layout-quality 静态诊断，帮助发现页面溢出、对齐和间距问题。
 - 新建 Brand、Style、Layout、Deck 模板以 `design_spec.md` 为唯一语义合同，保留旧 `brief_lock.json` 的读取与按需严格审计兼容。
-- 内置 `sustech_academic_official` Deck，模板页与图片资产分层存放，便于复用和替换。
+- 内置 [南科大学术 Deck](templates/decks/sustech_academic_official/templates/design_spec.md)，可在 Quick 和 Guided 模式中复用封面、目录、章节、四类内容页与结束页。八个原型不限制实际页数。
 - 基于 `presentation_core` 提供结构化 Layout 集合，覆盖常见演示页面组织方式。
 
 更多增强说明与后续规划见 [`docs/Roadmap.md`](docs/Roadmap.md)。
@@ -114,7 +114,9 @@ python3 scripts/visual_review.py --help
 python3 scripts/register_template.py --help
 ```
 
-说明：`visual-review` 只有在执行真实浏览器渲染时才需要 Playwright / Chromium；基础安装不强制要求。
+使用南科大模板时，可直接指定 `templates/decks/sustech_academic_official/`，不要只传入内层 `templates/`，否则无法一起安装校徽和校园图片。个人模板默认保存在 `templates/local/`。
+
+部分文档转换需要 Pandoc。Gemini 背景选项需要 Python 3.11 及以上和 `google-genai>=3.8.0`。`visual-review` 执行浏览器渲染时需要 Playwright / Chromium；基础安装不强制要求。
 
 ## 更多文档
 

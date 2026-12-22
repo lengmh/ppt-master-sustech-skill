@@ -21,12 +21,23 @@
       "scripts/pptx_shapes/data/NOTICE.md"
     ],
     "exclude": [
+      "templates/local/**/*.md",
       "templates/decks/*/design_spec.md"
+    ],
+    "generated": [
+      {
+        "id": "command:svg_slide.py describe",
+        "script": "scripts/svg_slide.py",
+        "args": [
+          "describe"
+        ]
+      }
     ],
     "max_tokens": 555000
   },
   "file_budgets": {
     "AGENTS.md": 3250,
+    "command:svg_slide.py describe": 1750,
     "SKILL.md": 2500,
     "references/executor-base.md": 12000,
     "references/executor-structured.md": 5500,
@@ -63,7 +74,7 @@
     "references/canvas-formats.md": 1250,
     "workflows/routing.md": 3000,
     "references/artifact-ownership.md": 4500,
-    "workflows/governance/failure-recovery.md": 2750,
+    "workflows/governance/failure-recovery.md": 3000,
     "workflows/stages/resume-execute.md": 1750,
     "workflows/stages/refine-spec.md": 1500,
     "workflows/stages/verify-charts.md": 2500,
@@ -74,7 +85,7 @@
     "workflows/stages/visual-review.md": 1750,
     "workflows/stages/generate-audio.md": 4000,
     "workflows/profiles/beautify-pptx.md": 5000,
-    "workflows/profiles/image-to-pptx.md": 3250,
+    "workflows/profiles/image-to-pptx.md": 4250,
     "workflows/edit-native-pptx.md": 4500,
     "workflows/create-template.md": 10000,
     "references/template-designer.md": 7000,
@@ -199,7 +210,7 @@
       "max_tokens": 14000
     },
     "route.generate.planning": {
-      "description": "Generate-PPTX planning through Strategist, including the fixed capability-decision batch, complete Chart and Table expression vocabularies, and a conservative audit envelope for only the exact custom bases selected afterward; schemas and optional scaffolds are tool-consumed. Ceiling raised after BUDGET_LOAD_SET reported 116384 tokens.",
+      "description": "Lean constraint-first Guided Mode planning: loads only generate-pptx.md, strategist.md, confirm-surface.md, canvas-formats.md, and design_spec_reference.md; no style-catalog preloading or AI-recommended 3 directions (plan-core.md, strategist-image.md, and catalog leaves load strictly on demand).",
       "scope": "cumulative",
       "include": [
         "bootstrap.routing"
@@ -207,25 +218,38 @@
       "files": [
         "workflows/generate-pptx.md",
         "references/strategist.md",
+        "references/confirm-surface.md",
+        "references/canvas-formats.md",
+        "templates/design_spec_reference.md"
+      ],
+      "max_tokens": 115000
+    },
+    "stage.generate.planning.planned-outline": {
+      "description": "Conditional Strategist craft modules loaded on demand only when Outline Mode is planned or explicit upfront image/icon/chart planning is requested.",
+      "scope": "incremental",
+      "files": [
         "references/plan-core.md",
         "references/strategist-image.md",
-        "references/canvas-formats.md",
-        "templates/design_spec_reference.md",
-        "templates/spec_lock_reference.md",
+        "templates/icons/README.md",
+        "templates/charts/chart-vocabulary.md",
+        "templates/tables/table-vocabulary.md"
+      ],
+      "max_tokens": 20000
+    },
+    "stage.generate.planning.style-catalogs": {
+      "description": "Opt-in built-in mode, visual-style, and image-rendering catalogs loaded strictly when a user or installed template explicitly names a catalog ID.",
+      "scope": "incremental",
+      "files": [
         "references/modes/_index.md",
         "references/visual-styles/_index.md",
         "references/image-renderings/_index.md",
-        "references/confirm-surface.md",
-        "templates/icons/README.md",
-        "templates/charts/chart-vocabulary.md",
-        "templates/tables/table-vocabulary.md",
         {
           "glob": "references/modes/*.md",
           "exclude": [
             "*/_index.md"
           ],
           "select": 5,
-          "load_event": "strategist-selected-mode-bases",
+          "load_event": "opt-in-mode-catalog",
           "registry": "modes"
         },
         {
@@ -234,7 +258,7 @@
             "*/_index.md"
           ],
           "select": 18,
-          "load_event": "strategist-selected-visual-style-bases",
+          "load_event": "opt-in-visual-style-catalog",
           "registry": "visual-styles"
         },
         {
@@ -243,64 +267,38 @@
             "*/_index.md"
           ],
           "select": 20,
-          "load_event": "strategist-selected-image-rendering-bases",
+          "load_event": "opt-in-image-rendering-catalog",
           "registry": "image-renderings"
         }
       ],
-      "max_tokens": 130000
+      "max_tokens": 55000
     },
     "route.generate.quick-generate": {
-      "description": "Self-contained one-pass Generate profile with source intake, the fixed planning-capability batch, a conservative audit envelope for only the resolved preset or exact custom bases, conditional resource preparation, and complete flat SVG visual-construction authorities. Ceiling raised after BUDGET_LOAD_SET reported 128946 tokens.",
+      "description": "Quick Mode, the default unified single-pass Generate profile: no standalone planning stage or upfront style catalogs; loads only routing, quick-generate.md, executor-base.md, and svg_slide.py describe; all specialist manuals load strictly on demand.",
       "scope": "cumulative",
       "include": [
         "bootstrap.routing"
       ],
       "files": [
         "workflows/profiles/quick-generate.md",
-        "references/plan-core.md",
-        "references/shared-standards-core.md",
         "references/executor-base.md",
-        "references/preset-shape-vocabulary.md",
-        "references/semantic-svg.md",
-        "references/canvas-formats.md",
-        "references/modes/_index.md",
-        "references/visual-styles/_index.md",
-        "references/image-renderings/_index.md",
-        "templates/icons/README.md",
-        "templates/charts/chart-vocabulary.md",
-        "templates/tables/table-vocabulary.md",
-        {
-          "glob": "references/modes/*.md",
-          "exclude": [
-            "*/_index.md"
-          ],
-          "select": 5,
-          "load_event": "quick-selected-mode-bases",
-          "registry": "modes"
-        },
-        {
-          "glob": "references/visual-styles/*.md",
-          "exclude": [
-            "*/_index.md"
-          ],
-          "select": 18,
-          "load_event": "quick-selected-visual-style-bases",
-          "registry": "visual-styles"
-        },
-        {
-          "glob": "references/image-renderings/*.md",
-          "exclude": [
-            "*/_index.md"
-          ],
-          "select": 20,
-          "load_event": "quick-selected-image-rendering-bases",
-          "registry": "image-renderings"
-        }
+        "command:svg_slide.py describe"
       ],
+      "max_tokens": 70000
+    },
+    "route.generate.quick-generate.default-motion": {
+      "description": "Ordinary Quick Mode path with speaker notes and default custom-animations stage (executor-notes + animations.md + customize-animations). Preservation profiles (Beautify, Image to PPTX) keep route.generate.quick-generate's independent budget.",
+      "scope": "cumulative",
+      "include": [
+        "route.generate.quick-generate",
+        "stage.generate.executor.notes",
+        "stage.generate.customize-animations"
+      ],
+      "files": [],
       "max_tokens": 115000
     },
     "route.generate.quick-generate.beautify": {
-      "description": "Quick Generate with the shared strict 1:1 Beautify profile. Ceiling raised after BUDGET_LOAD_SET reported 136685 tokens.",
+      "description": "Quick Mode with the shared strict 1:1 Beautify profile. Ceiling raised after BUDGET_LOAD_SET reported 136685 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -310,10 +308,11 @@
       "max_tokens": 140000
     },
     "route.generate.quick-generate.image-to-pptx": {
-      "description": "Codex-supported Quick-only Image to PPTX with registered reference-image layers and shared plates. Ceiling raised after BUDGET_LOAD_SET reported 156580 tokens.",
+      "description": "Image to PPTX in Quick Mode with OCR text evidence, raw-SVG finishing core, text-removed bases, registration-checked reference-image layers, and shared plates.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate.in-hand-image",
+        "stage.generate.executor.raw-svg",
         "profile.generate.image-to-pptx"
       ],
       "files": [
@@ -323,7 +322,7 @@
       "max_tokens": 160000
     },
     "route.generate.quick-generate.video-design": {
-      "description": "Quick Generate with conditional video-delivery design, frozen-script notes, custom animation, and narration/audio delivery. Ceiling raised after BUDGET_LOAD_SET reported 178699 tokens.",
+      "description": "Quick Mode with conditional video-delivery design, frozen-script notes, custom animation, and narration/audio delivery. Ceiling raised after BUDGET_LOAD_SET reported 178699 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -336,19 +335,21 @@
       "max_tokens": 180000
     },
     "route.generate.quick-generate.template-fusion": {
-      "description": "Quick Generate with the maximum Brand, Style, Layout, and Deck exact-root fusion; installed Layout/Deck ownership determines flat or structured authoring. Ceiling raised after BUDGET_LOAD_SET reported 150785 tokens.",
+      "description": "Quick Mode with the maximum Brand, Style, Layout, and Deck exact-root fusion; installed Layout/Deck ownership loads raw-SVG foundation plus executor-structured.md and pptx-structure-interface.md unless visual-only keeps pages flat. Ceiling raised after BUDGET_LOAD_SET reported 150785 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
+        "stage.generate.executor.raw-svg",
         "stage.generate.template.fusion-brand-style-layout-deck"
       ],
       "files": [
+        "references/executor-structured.md",
         "references/pptx-structure-interface.md"
       ],
       "max_tokens": 155000
     },
     "route.generate.quick-generate.topic-research": {
-      "description": "Quick Generate with gap-targeted factual research before direct resource preparation and SVG authoring. Ceiling raised after BUDGET_LOAD_SET reported 131440 tokens.",
+      "description": "Quick Mode with gap-targeted factual research before direct resource preparation and SVG authoring. Ceiling raised after BUDGET_LOAD_SET reported 131440 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -358,16 +359,18 @@
       "max_tokens": 135000
     },
     "route.generate.quick-generate.icon": {
-      "description": "Quick Generate with project-local bundled icon selection and synchronization; the icon capability contract is already in the fixed planning context. Ceiling raised after BUDGET_LOAD_SET reported 128946 tokens.",
+      "description": "Quick Mode with project-local bundled icon selection and synchronization (templates/icons/README.md loaded on demand when needed).",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate"
       ],
-      "files": [],
+      "files": [
+        "templates/icons/README.md"
+      ],
       "max_tokens": 130000
     },
     "route.generate.quick-generate.in-hand-image": {
-      "description": "Quick Generate with supplied, extracted, or placeholder image resources prepared before SVG authoring. Ceiling raised after BUDGET_LOAD_SET reported 133387 tokens.",
+      "description": "Quick Mode with supplied, extracted, or placeholder image resources prepared before SVG authoring. Ceiling raised after BUDGET_LOAD_SET reported 133387 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -377,7 +380,7 @@
       "max_tokens": 135000
     },
     "route.generate.quick-generate.formula": {
-      "description": "Quick Generate with direct PowerPoint-native formula marker authoring. Ceiling raised after BUDGET_LOAD_SET reported 131188 tokens.",
+      "description": "Quick Mode with direct PowerPoint-native formula marker authoring. Ceiling raised after BUDGET_LOAD_SET reported 131188 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -387,7 +390,7 @@
       "max_tokens": 135000
     },
     "route.generate.quick-generate.hyperlink": {
-      "description": "Quick Generate with direct PowerPoint-native external and same-deck hyperlink authoring. Ceiling raised after BUDGET_LOAD_SET reported 130116 tokens.",
+      "description": "Quick Mode with direct PowerPoint-native external and same-deck hyperlink authoring. Ceiling raised after BUDGET_LOAD_SET reported 130116 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -397,7 +400,7 @@
       "max_tokens": 135000
     },
     "route.generate.quick-generate.ai-two-types": {
-      "description": "Quick Generate with AI resource preparation, representative rendering inputs, and two local image types. Ceiling raised after BUDGET_LOAD_SET reported 160162 tokens.",
+      "description": "Quick Mode with AI resource preparation, representative rendering inputs, and two local image types. Ceiling raised after BUDGET_LOAD_SET reported 160162 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -408,7 +411,7 @@
       "max_tokens": 165000
     },
     "route.generate.quick-generate.web-image": {
-      "description": "Quick Generate with web resource preparation, provenance, attribution, and image execution. Ceiling raised after BUDGET_LOAD_SET reported 115146 tokens.",
+      "description": "Quick Mode with web resource preparation, provenance, attribution, and image execution. Ceiling raised after BUDGET_LOAD_SET reported 115146 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -420,7 +423,7 @@
       "max_tokens": 145000
     },
     "route.generate.quick-generate.visualization": {
-      "description": "Quick Generate with complete Chart/Table expression vocabularies already in the fixed planning context, their data-object branches, optional native-data metadata, and chart-coordinate verification before the final checker; the fixed Quick context already carries Shape Composition Grammar. Ceiling raised after BUDGET_LOAD_SET reported 147143 tokens.",
+      "description": "Quick Mode with on-demand Chart/Table expression vocabularies, their data-object branches, optional native-data metadata, and chart-coordinate verification before quick-verify.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -430,11 +433,14 @@
         "stage.generate.executor.native-data",
         "stage.generate.verify-charts"
       ],
-      "files": [],
+      "files": [
+        "templates/charts/chart-vocabulary.md",
+        "templates/tables/table-vocabulary.md"
+      ],
       "max_tokens": 150000
     },
     "route.generate.planning-image": {
-      "description": "Generate-PPTX planning context after a non-none image source is proposed or confirmed; the image decision authority is already in the fixed planning context (image-layout files are Executor's). Ceiling raised after BUDGET_LOAD_SET reported 116384 tokens.",
+      "description": "Generate-PPTX planning context after a non-none image source is proposed or confirmed; the image decision authority and shared image-layout vocabulary are already in the fixed planning context (geometry math remains Executor's).",
       "scope": "cumulative",
       "include": [
         "route.generate.planning"
@@ -452,7 +458,7 @@
       "max_tokens": 130000
     },
     "route.generate.planning-ai": {
-      "description": "Generate-PPTX planning after AI imagery is confirmed; the fixed context already carries the resource-planning decision authorities (image-layout files are Executor's). Ceiling raised after BUDGET_LOAD_SET reported 116384 tokens.",
+      "description": "Generate-PPTX planning after AI imagery is confirmed; the fixed context already carries the resource-planning decision authorities and shared expression vocabularies (geometry math remains Executor's).",
       "scope": "cumulative",
       "include": [
         "route.generate.planning-image"
@@ -461,7 +467,7 @@
       "max_tokens": 130000
     },
     "stage.generate.apply-template-workspace": {
-      "description": "Post-Stage-1 Default or Quick exact-root workspace validation, installation, and fusion framework.",
+      "description": "Guided Mode post-Stage-1 or Quick Mode exact-root workspace validation, installation, and fusion framework.",
       "scope": "incremental",
       "files": [
         "workflows/stages/apply-template-workspace.md",
@@ -584,7 +590,7 @@
       "max_tokens": 19000
     },
     "route.generate.flat-no-image": {
-      "description": "Default fixed Generate-PPTX context with no image-acquisition role. Ceiling raised after BUDGET_LOAD_SET reported 177085 tokens.",
+      "description": "Guided Mode fixed Generate-PPTX context with no image-acquisition role. Ceiling raised after BUDGET_LOAD_SET reported 177085 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.planning",
@@ -594,8 +600,18 @@
       "files": [],
       "max_tokens": 195000
     },
+    "route.generate.flat-no-image.default-motion": {
+      "description": "Guided Mode flat Generate-PPTX path with default speaker notes and default custom-animations stage (animations.md + customize-animations). Preservation profiles (Beautify) keep route.generate.flat-no-image's independent budget.",
+      "scope": "cumulative",
+      "include": [
+        "route.generate.flat-no-image",
+        "stage.generate.customize-animations"
+      ],
+      "files": [],
+      "max_tokens": 195000
+    },
     "route.generate.flat-formula": {
-      "description": "Default flat Generate-PPTX context with direct PowerPoint-native formula marker authoring and no image branch. Ceiling raised after BUDGET_LOAD_SET reported 179089 tokens.",
+      "description": "Guided Mode flat Generate-PPTX context with direct PowerPoint-native formula marker authoring and no image branch. Ceiling raised after BUDGET_LOAD_SET reported 179089 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.planning-formula",
@@ -607,7 +623,7 @@
       "max_tokens": 200000
     },
     "route.generate.flat-hyperlink": {
-      "description": "Default flat Generate-PPTX context with PowerPoint-native external and same-deck hyperlink authoring. Ceiling raised after BUDGET_LOAD_SET reported 178236 tokens.",
+      "description": "Guided Mode flat Generate-PPTX context with PowerPoint-native external and same-deck hyperlink authoring. Ceiling raised after BUDGET_LOAD_SET reported 178236 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.planning",
@@ -690,6 +706,51 @@
       ],
       "max_tokens": 34000
     },
+    "route.edit-native-pptx.edit-native-shapes": {
+      "description": "Edit Native PPTX page editing that authors new native preset or Boolean shapes.",
+      "scope": "cumulative",
+      "include": [
+        "route.edit-native-pptx.edit"
+      ],
+      "files": [
+        "references/preset-shape-vocabulary.md",
+        "references/native-shape-authoring.md"
+      ],
+      "max_tokens": 32000
+    },
+    "route.edit-native-pptx.edit-formula": {
+      "description": "Edit Native PPTX page editing that authors new PowerPoint-native formulas.",
+      "scope": "cumulative",
+      "include": [
+        "route.edit-native-pptx.edit"
+      ],
+      "files": [
+        "references/native-formula.md"
+      ],
+      "max_tokens": 28000
+    },
+    "route.edit-native-pptx.edit-hyperlink": {
+      "description": "Edit Native PPTX page editing that authors or retargets native hyperlinks.",
+      "scope": "cumulative",
+      "include": [
+        "route.edit-native-pptx.edit"
+      ],
+      "files": [
+        "references/native-hyperlinks.md"
+      ],
+      "max_tokens": 28000
+    },
+    "route.edit-native-pptx.notes": {
+      "description": "Edit Native PPTX with speaker-note authoring rules.",
+      "scope": "cumulative",
+      "include": [
+        "route.edit-native-pptx"
+      ],
+      "files": [
+        "references/executor-notes.md"
+      ],
+      "max_tokens": 16000
+    },
     "route.edit-native-pptx.audio": {
       "description": "Edit Native PPTX with the shared narration-audio stage.",
       "scope": "cumulative",
@@ -701,17 +762,19 @@
       "max_tokens": 21000
     },
     "route.generate.beautify-flat-no-image": {
-      "description": "Generate-PPTX 1:1 beautify profile on the flat no-image path. Ceiling raised after BUDGET_LOAD_SET reported 184830 tokens.",
+      "description": "Generate-PPTX 1:1 beautify profile on the flat no-image path (requires planned outline and plan-core.md). Ceiling raised after BUDGET_LOAD_SET reported 184830 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.flat-no-image",
         "profile.generate.beautify-pptx"
       ],
-      "files": [],
+      "files": [
+        "references/plan-core.md"
+      ],
       "max_tokens": 205000
     },
     "route.generate.flat-no-image.video-design": {
-      "description": "Default flat Generate-PPTX path with conditional video-delivery design, custom animation, and narration/audio delivery. Ceiling raised after BUDGET_LOAD_SET reported 222116 tokens.",
+      "description": "Guided Mode flat Generate-PPTX path with conditional video-delivery design, custom animation, and narration/audio delivery. Ceiling raised after BUDGET_LOAD_SET reported 222116 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.flat-no-image",
@@ -723,7 +786,7 @@
       "max_tokens": 245000
     },
     "route.generate.flat-no-image-visualization": {
-      "description": "Default flat Generate-PPTX path with visualization-reference consumption, all three information-model branches from the fixed Executor core, optional native-data replacement, and chart verification. Ceiling raised after BUDGET_LOAD_SET reported 194079 tokens.",
+      "description": "Guided Mode flat Generate-PPTX path with on-demand Chart/Table expression vocabularies, visualization-reference consumption, optional native-data replacement, and chart verification. Ceiling raised after BUDGET_LOAD_SET reported 194079 tokens.",
       "scope": "cumulative",
       "include": [
         "route.generate.flat-no-image",
@@ -733,7 +796,10 @@
         "stage.generate.executor.native-data",
         "stage.generate.verify-charts"
       ],
-      "files": [],
+      "files": [
+        "templates/charts/chart-vocabulary.md",
+        "templates/tables/table-vocabulary.md"
+      ],
       "max_tokens": 215000
     },
     "route.generate.brand-flat-no-image": {
@@ -785,7 +851,7 @@
       "max_tokens": 220000
     },
     "route.generate.topic-only-flat-no-image": {
-      "description": "Topic research followed by the default flat no-image Generate-PPTX path. Ceiling raised after BUDGET_LOAD_SET reported 179579 tokens.",
+      "description": "Topic research followed by the Guided Mode flat no-image Generate-PPTX path. Ceiling raised after BUDGET_LOAD_SET reported 179579 tokens.",
       "scope": "cumulative",
       "include": [
         "stage.generate.topic-research",
@@ -795,47 +861,35 @@
       "max_tokens": 200000
     },
     "stage.generate.executor.flat": {
-      "description": "Executor resident core for flat pages: execution rules, everyday devices and effects, module triggers, the preset vocabulary, plus the confirmed mode/style catalog file when the confirmation points to one (a custom without references reads none). Deeper modules load on their routing triggers. Ceiling raised to 36000 after BUDGET_LOAD_SET reported 35031 tokens (2026-09-02 dogfood fixes).",
+      "description": "Executor compact resident bundle for flat pages: svg_slide.py-first authoring authority (executor-base.md + svg_slide.py describe); locked catalog leaves and deep raw-SVG manuals load conditionally on demand.",
       "scope": "incremental",
       "files": [
         "references/executor-base.md",
-        "references/shared-standards-core.md",
-        "references/semantic-svg.md",
-        "references/preset-shape-vocabulary.md",
-        {
-          "glob": "references/modes/*.md",
-          "exclude": [
-            "*/_index.md"
-          ],
-          "select": 5,
-          "load_event": "executor-selected-mode-bases",
-          "registry": "modes",
-          "allow_repeat": true
-        },
-        {
-          "glob": "references/visual-styles/*.md",
-          "exclude": [
-            "*/_index.md"
-          ],
-          "select": 18,
-          "load_event": "executor-selected-visual-style-bases",
-          "registry": "visual-styles",
-          "allow_repeat": true
-        }
+        "command:svg_slide.py describe"
       ],
-      "max_tokens": 36000
+      "max_tokens": 25000
+    },
+    "stage.generate.executor.raw-svg": {
+      "description": "Conditional raw-SVG foundation loaded for structured prototype edits, Image to PPTX OCR hand-finishing, or hand-authored raw SVG pages.",
+      "scope": "incremental",
+      "files": [
+        "references/shared-standards-core.md",
+        "references/semantic-svg.md"
+      ],
+      "max_tokens": 9000
     },
     "stage.generate.executor.structured": {
-      "description": "Structured template execution layered on the flat/shared core.",
+      "description": "Structured template execution layered on the flat/shared core and raw-SVG prototype contract.",
       "scope": "incremental",
       "include": [
-        "stage.generate.executor.flat"
+        "stage.generate.executor.flat",
+        "stage.generate.executor.raw-svg"
       ],
       "files": [
         "references/executor-structured.md",
         "references/pptx-structure-interface.md"
       ],
-      "max_tokens": 85000
+      "max_tokens": 55000
     },
     "stage.generate.image.ai-two-types": {
       "description": "Incremental AI-image role with the selected preset or exact custom rendering bases and two selected local types. Ceiling raised after BUDGET_LOAD_SET reported 26216 tokens.",
@@ -921,7 +975,7 @@
       "max_tokens": 2750
     },
     "profile.generate.beautify-pptx": {
-      "description": "Strict 1:1 wording, order, and page-count profile with Default and explicit Quick branches.",
+      "description": "Strict 1:1 wording, order, and page-count profile with Quick Mode by default and Guided Mode on request.",
       "scope": "incremental",
       "files": [
         "workflows/profiles/beautify-pptx.md"
@@ -929,15 +983,15 @@
       "max_tokens": 7750
     },
     "profile.generate.image-to-pptx": {
-      "description": "Codex-supported, Quick-only profile for reconstructing raster page frames as layered editable PPTX.",
+      "description": "Quick Mode profile for reconstructing raster page frames as editable PPTX. Ceiling raised to 4250 when OCR text evidence and the page procedure were added (4046 tokens); one assembly path with layer checks since (4243 tokens).",
       "scope": "incremental",
       "files": [
         "workflows/profiles/image-to-pptx.md"
       ],
-      "max_tokens": 4000
+      "max_tokens": 4250
     },
     "stage.generate.video-design": {
-      "description": "Conditional recorded/self-running delivery design and prepared final-script handling shared by Default and Quick.",
+      "description": "Conditional recorded/self-running delivery design and prepared final-script handling shared by Guided Mode and Quick Mode.",
       "scope": "incremental",
       "files": [
         "references/video-design.md"
@@ -988,16 +1042,15 @@
       "max_tokens": 3000
     },
     "stage.generate.customize-animations": {
-      "description": "Object-animation stage plus animation resolution rules. Ceiling raised after BUDGET_LOAD_SET reported 35742 tokens, then 40096 tokens after svg-pipeline.md documented the text-baseline model.",
+      "description": "Object-animation stage plus animation resolution rules, decoupled from the 29.7K-token svg-pipeline.md CLI encyclopedia.",
       "scope": "incremental",
       "files": [
         "workflows/stages/customize-animations.md",
         "references/animations.md",
         "scripts/docs/pptx-animations.md",
-        "scripts/docs/pptx-transitions.md",
-        "scripts/docs/svg-pipeline.md"
+        "scripts/docs/pptx-transitions.md"
       ],
-      "max_tokens": 45000
+      "max_tokens": 18000
     },
     "stage.generate.sound-selection": {
       "description": "Complete post-motion sound identity vocabulary after a concrete auditory cue job exists.",
@@ -1040,12 +1093,12 @@
       "max_tokens": 3250
     },
     "stage.shared.conversion-reference": {
-      "description": "Conditional source-conversion and import compatibility reference. Ceiling raised after BUDGET_LOAD_SET reported 7935 tokens.",
+      "description": "Conditional source-conversion and import compatibility reference. Ceiling raised after BUDGET_LOAD_SET reported 9144 tokens.",
       "scope": "incremental",
       "files": [
         "scripts/docs/conversion.md"
       ],
-      "max_tokens": 8750
+      "max_tokens": 11000
     },
     "stage.shared.troubleshooting": {
       "description": "Conditional troubleshooting reference for generation failures.",
@@ -1085,7 +1138,7 @@
       "max_tokens": 125000
     },
     "stage.generate.executor.chart": {
-      "description": "Conditional value-driven chart execution rules.",
+      "description": "Resident Executor rules for value-driven charts.",
       "scope": "incremental",
       "files": [
         "references/executor-chart.md"
@@ -1093,7 +1146,7 @@
       "max_tokens": 3500
     },
     "stage.generate.executor.visualization": {
-      "description": "Conditional selected visualization-reference resolution and flexible page-local adaptation rules.",
+      "description": "Resident Executor rules for resolving selected SVG or generator references and adapting them to the page.",
       "scope": "incremental",
       "files": [
         "references/executor-visualization.md"
@@ -1101,7 +1154,7 @@
       "max_tokens": 1250
     },
     "stage.generate.executor.table": {
-      "description": "Conditional semantic cell-grid construction rules. Ceiling raised after the native projection step was added (BUDGET_FILE/BUDGET_LOAD_SET reported 1022 tokens).",
+      "description": "Resident Executor rules for semantic cell grids. Ceiling raised after the native projection step was added (BUDGET_FILE/BUDGET_LOAD_SET reported 1022 tokens).",
       "scope": "incremental",
       "files": [
         "references/executor-table.md"
@@ -1117,7 +1170,7 @@
       "max_tokens": 3000
     },
     "stage.generate.executor.native-data": {
-      "description": "Conditional preset-pattern and native chart/table metadata interface. Ceiling raised after BUDGET_FILE and BUDGET_LOAD_SET reported 6774 tokens. Ceiling raised again after the table-payload completeness and ChartEx title clauses were added (7573 tokens).",
+      "description": "Resident Executor interface for preset patterns and native chart/table metadata. Ceiling raised after BUDGET_FILE and BUDGET_LOAD_SET reported 6774 tokens. Ceiling raised again after the table-payload completeness and ChartEx title clauses were added (7573 tokens).",
       "scope": "incremental",
       "files": [
         "references/native-data-interface.md"
@@ -1141,15 +1194,22 @@
       "max_tokens": 1250
     },
     "stage.generate.executor.image": {
-      "description": "Conditional image embedding and execution rules with the always-read layout math and compact composition vocabulary. Ceiling raised after BUDGET_LOAD_SET reported 13167 tokens.",
+      "description": "Conditional on-demand specialist slice for raw-SVG image embedding and non-rectangular shaping craft.",
       "scope": "incremental",
       "files": [
         "references/executor-image.md",
-        "references/image-layout-spec.md",
-        "references/image-layout-patterns.md",
         "references/svg-image-embedding.md"
       ],
-      "max_tokens": 15000
+      "max_tokens": 5000
+    },
+    "stage.generate.executor.image-layout-advanced": {
+      "description": "Conditional on-demand specialist slice for the 90 numbered image layout patterns and registration geometry math.",
+      "scope": "incremental",
+      "files": [
+        "references/image-layout-spec.md",
+        "references/image-layout-patterns.md"
+      ],
+      "max_tokens": 10000
     },
     "stage.generate.executor.web-image": {
       "description": "Conditional sourced-image attribution layered on image execution.",
@@ -1171,15 +1231,16 @@
       "max_tokens": 1000
     },
     "stage.generate.executor.native-shape": {
-      "description": "Native-shape selection and Boolean construction; loaded the first time a page's contour reaches beyond basic primitives (the preset vocabulary stays in the resident core).",
+      "description": "Conditional on-demand specialist slice for raw-SVG native-shape selection, preset vocabulary, and Boolean construction.",
       "scope": "incremental",
       "files": [
-        "references/native-shape-authoring.md"
+        "references/native-shape-authoring.md",
+        "references/preset-shape-vocabulary.md"
       ],
       "max_tokens": 5000
     },
     "stage.shared.svg-effects": {
-      "description": "Advanced SVG paint, effects, transforms, and geometry authority, loaded by Generate Executor contexts on the executor-base trigger (first visual job beyond the everyday block) and conditionally by other SVG-authoring routes.",
+      "description": "Advanced SVG paint, effects, transforms, and geometry authority; loaded on demand in Generate and conditionally by Create Template and Edit Native PPTX.",
       "scope": "incremental",
       "files": [
         "references/svg-effects.md"
@@ -1195,7 +1256,7 @@
       "max_tokens": 6000
     },
     "stage.generate.executor.effects": {
-      "description": "Advanced effects and constructed styles; loaded the first time a page's visual job reaches beyond the everyday block in executor-base.",
+      "description": "Conditional on-demand specialist slice for advanced effects and constructed styles.",
       "scope": "incremental",
       "files": [
         "references/svg-effects.md"
@@ -1203,7 +1264,7 @@
       "max_tokens": 10000
     },
     "stage.generate.executor.structure": {
-      "description": "Qualitative relationship grammar and topology assembly; loaded at the first page whose topology decision is yes.",
+      "description": "Conditional on-demand specialist slice for qualitative relationship grammar and topology assembly.",
       "scope": "incremental",
       "files": [
         "references/executor-structure.md",
@@ -1212,7 +1273,7 @@
       "max_tokens": 5000
     },
     "route.generate.quick-generate.effects": {
-      "description": "Quick Generate plus the effects module on its executor-base trigger.",
+      "description": "Quick Mode compatibility audit envelope including the on-demand effects module.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -1222,7 +1283,7 @@
       "max_tokens": 130000
     },
     "route.generate.quick-generate.native-shape": {
-      "description": "Quick Generate plus the native-shape module on its executor-base trigger.",
+      "description": "Quick Mode compatibility audit envelope including the on-demand native-shape module.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -1232,7 +1293,7 @@
       "max_tokens": 130000
     },
     "route.generate.quick-generate.structure": {
-      "description": "Quick Generate plus the structure module on its executor-base trigger.",
+      "description": "Quick Mode compatibility audit envelope including the on-demand structure module.",
       "scope": "cumulative",
       "include": [
         "route.generate.quick-generate",
@@ -1270,16 +1331,6 @@
           "templates/brands/中汽研/templates/design_spec.md"
         ],
         "reason": "Brand preset scaffolds share fixed section boilerplate by design."
-      },
-      {
-        "kind": "exact",
-        "fingerprint": "0d0f56615a1f",
-        "paths": [
-          "references/ai-image-comparison/palette/_manifest.md",
-          "references/ai-image-comparison/rendering/_manifest.md",
-          "references/ai-image-comparison/type/_manifest.md"
-        ],
-        "reason": "Generated comparison-asset manifests share an identical header by construction."
       },
       {
         "kind": "exact",
@@ -1526,7 +1577,7 @@
       },
       {
         "kind": "exact",
-        "fingerprint": "71cbe13a4813",
+        "fingerprint": "533f65932a9f",
         "paths": [
           "SPONSORS.md",
           "SPONSORS_CN.md"
@@ -2014,8 +2065,10 @@
     {
       "source": "templates/schemas/spec_lock.schema.json",
       "fields": [
+        "consumption_mode",
         "font_family",
         "image_rendering",
+        "outline_mode",
         "page_visualizations",
         "page_charts",
         "page_layouts",
@@ -2023,7 +2076,8 @@
         "page_rhythm",
         "pptx_layouts",
         "pptx_masters",
-        "stroke_width"
+        "stroke_width",
+        "template_reuse_scope"
       ],
       "scan": [
         "SKILL.md",
@@ -2035,44 +2089,50 @@
       ],
       "accepted": [
         {
-          "field": "font_family",
-          "owner_fingerprint": "e33850f3053a",
+          "field": "image_rendering",
+          "owner_fingerprint": "5b44055e5571",
           "projections": [
             {
-              "path": "references/executor-base.md",
-              "role": "consumer",
-              "fingerprint": "7e5a0d00892e",
-              "reason": "This consumer needs the field contract for deterministic execution."
+              "path": "references/strategist-image.md",
+              "role": "producer",
+              "fingerprint": "8cfa2a0a4334",
+              "reason": "The image planner carries an explicit preset ID into Design Spec section III without loading the catalog."
             },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "c96bdc44695b",
+              "fingerprint": "7091aea92900",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
-            },
-            {
-              "path": "workflows/routing.md",
-              "role": "consumer",
-              "fingerprint": "b3ea6e828373",
-              "reason": "This consumer needs the field contract for deterministic execution."
             }
           ]
         },
         {
-          "field": "image_rendering",
-          "owner_fingerprint": "819d948a3087",
+          "field": "outline_mode",
+          "owner_fingerprint": "a34c120ce675",
           "projections": [
             {
-              "path": "references/image-generator.md",
-              "role": "compatibility",
-              "fingerprint": "0dff2d70710b",
-              "reason": "This site documents a legacy or omission compatibility boundary."
+              "path": "references/confirm-surface.md",
+              "role": "producer",
+              "fingerprint": "7e8f02b221e2",
+              "reason": "The confirmation surface produces and validates this field across Stage 1 and Stage 2 payloads."
+            },
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "00ff62ed737c",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
             },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "c62e64b4caa3",
-              "reason": "This reference mirrors the owner field grammar or ownership boundary."
+              "fingerprint": "e07eb93314f9",
+              "reason": "This reference mirrors the compiled spec_lock.md owner grammar and boundary."
+            },
+            {
+              "path": "workflows/profiles/beautify-pptx.md",
+              "role": "producer",
+              "fingerprint": "9c2120fdc79d",
+              "reason": "Beautify locks Guided Stage-2 constraints to preserve 1:1 source pagination and planned outline."
             }
           ]
         },
@@ -2083,7 +2143,7 @@
             {
               "path": "references/executor-visualization.md",
               "role": "compatibility",
-              "fingerprint": "84c1c8a6bec5",
+              "fingerprint": "6ceb66f39f3e",
               "reason": "This site documents a legacy or omission compatibility boundary."
             },
             {
@@ -2095,7 +2155,7 @@
             {
               "path": "templates/spec_lock_reference.md",
               "role": "compatibility",
-              "fingerprint": "fd7c5e3bfa75",
+              "fingerprint": "b4c394165dab",
               "reason": "This site documents a legacy or omission compatibility boundary."
             }
           ]
@@ -2113,13 +2173,13 @@
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "9dd7ef86efff",
+              "fingerprint": "31cb74a4c288",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             },
             {
               "path": "workflows/stages/apply-template-workspace.md",
               "role": "consumer",
-              "fingerprint": "8490326d972a",
+              "fingerprint": "e8b254586858",
               "reason": "This stage documents how each Generate runtime consumes the prototype mapping."
             },
             {
@@ -2149,37 +2209,25 @@
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "54bc291612c1",
+              "fingerprint": "4d2ea0dba1e6",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             }
           ]
         },
         {
           "field": "page_rhythm",
-          "owner_fingerprint": "9d8344e389b1",
+          "owner_fingerprint": "7189b4a453b2",
           "projections": [
-            {
-              "path": "references/executor-base.md",
-              "role": "consumer",
-              "fingerprint": "50e5134d9e58",
-              "reason": "This consumer needs the field contract for deterministic execution."
-            },
-            {
-              "path": "references/strategist.md",
-              "role": "producer",
-              "fingerprint": "c26288aa15ad",
-              "reason": "This producer projects the owner field into the planning contract."
-            },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "56bd8fa29ecc",
+              "fingerprint": "505128e3c54a",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             },
             {
               "path": "references/plan-core.md",
               "role": "reference",
-              "fingerprint": "2fd03eac49a4",
+              "fingerprint": "dcaa15c9eb32",
               "reason": "This shared planning core states the reading-mode lean of the tag as a bias, not a quota; the grammar stays with the schema."
             }
           ]
@@ -2191,25 +2239,19 @@
             {
               "path": "references/executor-visualization.md",
               "role": "consumer",
-              "fingerprint": "35b3aa28bcad",
+              "fingerprint": "b7ea50c2a322",
               "reason": "This consumer needs the field contract for deterministic execution."
-            },
-            {
-              "path": "references/strategist.md",
-              "role": "producer",
-              "fingerprint": "6c5e08eb6af5",
-              "reason": "This producer projects the owner field into the planning contract."
             },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "ac03c64ed4e2",
+              "fingerprint": "f8fec4578606",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             },
             {
               "path": "workflows/profiles/beautify-pptx.md",
               "role": "producer",
-              "fingerprint": "e1bd978fcc83",
+              "fingerprint": "ebf4e47d357d",
               "reason": "This producer projects the owner field into the planning contract."
             }
           ]
@@ -2239,7 +2281,7 @@
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "7e10bef30c30",
+              "fingerprint": "33f51f8f7dc4",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             }
           ]
@@ -2263,13 +2305,13 @@
             {
               "path": "references/strategist-template.md",
               "role": "producer",
-              "fingerprint": "5eff475d59c9",
+              "fingerprint": "79d4265b0639",
               "reason": "This producer projects the owner field into the planning contract."
             },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "77ed36c8efe8",
+              "fingerprint": "2119e828bcbb",
               "reason": "This reference mirrors the owner field grammar or ownership boundary."
             }
           ]
@@ -2279,31 +2321,64 @@
           "owner_fingerprint": "6683d97fc796",
           "projections": [
             {
-              "path": "references/executor-base.md",
-              "role": "consumer",
-              "fingerprint": "e1538482e32d",
-              "reason": "This consumer needs the field contract for deterministic execution."
+              "path": "templates/spec_lock_reference.md",
+              "role": "reference",
+              "fingerprint": "18346cf6a02c",
+              "reason": "This reference mirrors the owner field grammar or ownership boundary."
+            }
+          ]
+        },
+        {
+          "field": "template_reuse_scope",
+          "owner_fingerprint": "d3a21a75e3df",
+          "projections": [
+            {
+              "path": "references/confirm-surface.md",
+              "role": "producer",
+              "fingerprint": "992c509be26c",
+              "reason": "The confirmation surface produces and validates this field across Stage 1 and Stage 2 payloads."
             },
             {
-              "path": "references/strategist.md",
+              "path": "references/executor-structured.md",
+              "role": "consumer",
+              "fingerprint": "8a3a0e71465a",
+              "reason": "Structured Executor consumes template_reuse_scope to enforce mirror vs layout authoring."
+            },
+            {
+              "path": "references/pptx-structure-interface.md",
+              "role": "reference",
+              "fingerprint": "e7247eac1d54",
+              "reason": "This interface reference documents flat vs structured routing for template_reuse_scope."
+            },
+            {
+              "path": "references/semantic-svg.md",
+              "role": "reference",
+              "fingerprint": "85727354620f",
+              "reason": "This reference documents the flat route boundary for template_reuse_scope."
+            },
+            {
+              "path": "references/strategist-template.md",
               "role": "producer",
-              "fingerprint": "d63d47fb811c",
-              "reason": "This producer projects the owner field into the planning contract."
+              "fingerprint": "c492855455b1",
+              "reason": "Strategist derives template_reuse_scope when planning an installed template workspace."
             },
             {
               "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "dfda31146866",
-              "reason": "This reference mirrors the owner field grammar or ownership boundary."
+              "fingerprint": "7f8ec3e344db",
+              "reason": "This reference mirrors the compiled spec_lock.md owner grammar and boundary."
             }
           ]
         }
       ]
     },
     {
-      "source": "scripts/docs/confirm_ui.md",
+      "source": "templates/schemas/design_spec.schema.json",
       "fields": [
-        "image_ai_path"
+        "AI Image Acquisition Path",
+        "Outline Mode",
+        "Reading Mode",
+        "Template Reuse Scope"
       ],
       "scan": [
         "SKILL.md",
@@ -2315,14 +2390,360 @@
       ],
       "accepted": [
         {
-          "field": "image_ai_path",
-          "owner_fingerprint": "29f97cdb0797",
+          "field": "AI Image Acquisition Path",
+          "owner_fingerprint": "48f3726deb59",
+          "projections": [
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "710a5bfa816f",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            }
+          ]
+        },
+        {
+          "field": "Outline Mode",
+          "owner_fingerprint": "744a60d5a0a9",
+          "projections": [
+            {
+              "path": "references/artifact-ownership.md",
+              "role": "reference",
+              "fingerprint": "de893bf69646",
+              "reason": "This ownership matrix records how planning and confirmation fields propagate across artifacts."
+            },
+            {
+              "path": "references/executor-base.md",
+              "role": "consumer",
+              "fingerprint": "f799c308943d",
+              "reason": "Executor follows Outline Mode when reading sources or §IX."
+            },
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "e20d2cda1ed4",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "references/visual-review.md",
+              "role": "consumer",
+              "fingerprint": "b2c5f53a22dd",
+              "reason": "Visual review adapts its design-spec input handling based on Outline Mode."
+            },
+            {
+              "path": "templates/design_spec_reference.md",
+              "role": "reference",
+              "fingerprint": "751d598bdc39",
+              "reason": "This reference mirrors the design_spec.md owner grammar and boundary."
+            },
+            {
+              "path": "templates/spec_lock_reference.md",
+              "role": "reference",
+              "fingerprint": "599f57d80d07",
+              "reason": "This reference mirrors the compiled spec_lock.md owner grammar and boundary."
+            },
+            {
+              "path": "workflows/generate-pptx.md",
+              "role": "producer",
+              "fingerprint": "f7925254dc9a",
+              "reason": "Guided Mode orchestrates confirmation persistence and conditional planning branches using this field."
+            },
+            {
+              "path": "workflows/stages/resume-execute.md",
+              "role": "consumer",
+              "fingerprint": "d66edf53a356",
+              "reason": "Resume execution reloads §IX or sources according to Outline Mode."
+            },
+            {
+              "path": "workflows/stages/verify-charts.md",
+              "role": "consumer",
+              "fingerprint": "60183166e2ff",
+              "reason": "Chart verification enumerates data charts according to Outline Mode."
+            },
+            {
+              "path": "workflows/stages/visual-review.md",
+              "role": "consumer",
+              "fingerprint": "2290266a86ba",
+              "reason": "Visual review adapts its design-spec input handling based on Outline Mode."
+            }
+          ]
+        },
+        {
+          "field": "Template Reuse Scope",
+          "owner_fingerprint": "ca0f39d03343",
+          "projections": [
+            {
+              "path": "templates/design_spec_reference.md",
+              "role": "reference",
+              "fingerprint": "5b36ec9eb933",
+              "reason": "This reference mirrors the design_spec.md owner grammar and boundary."
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "source": "scripts/docs/confirm_ui.md",
+      "fields": [
+        "custom_requirements",
+        "delivery_purpose",
+        "image_ai_path",
+        "image_usage",
+        "outline_mode",
+        "page_count",
+        "reference_doc"
+      ],
+      "scan": [
+        "SKILL.md",
+        "references/*.md",
+        "references/**/*.md",
+        "workflows/*.md",
+        "workflows/**/*.md",
+        "templates/*.md"
+      ],
+      "accepted": [
+        {
+          "field": "custom_requirements",
+          "owner_fingerprint": "c9019143483f",
+          "projections": [
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "edec5d08108b",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "workflows/generate-pptx.md",
+              "role": "producer",
+              "fingerprint": "54a8c9b52b20",
+              "reason": "Guided Mode orchestrates confirmation persistence and conditional planning branches using this field."
+            }
+          ]
+        },
+        {
+          "field": "image_usage",
+          "owner_fingerprint": "b1ce00ef2276",
+          "projections": [
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "4fb77c8f12b8",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "references/visual-styles/_index.md",
+              "role": "consumer",
+              "fingerprint": "8865bfcef295",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/blueprint.md",
+              "role": "consumer",
+              "fingerprint": "612188adbb07",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/brutalist.md",
+              "role": "consumer",
+              "fingerprint": "03261aec81ea",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/chalkboard.md",
+              "role": "consumer",
+              "fingerprint": "10d03ebdb975",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/dark-tech.md",
+              "role": "consumer",
+              "fingerprint": "8bc3ee47c3fa",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/data-journalism.md",
+              "role": "consumer",
+              "fingerprint": "c9f260926f85",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/editorial.md",
+              "role": "consumer",
+              "fingerprint": "26dfa2395acb",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/glassmorphism.md",
+              "role": "consumer",
+              "fingerprint": "d12b702df36e",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/ink-notes.md",
+              "role": "consumer",
+              "fingerprint": "d700eef7188b",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/ink-wash.md",
+              "role": "consumer",
+              "fingerprint": "4832f2aff4fd",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/memphis.md",
+              "role": "consumer",
+              "fingerprint": "6c904feaa8d6",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/paper-cut.md",
+              "role": "consumer",
+              "fingerprint": "f87459bd498b",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/photo-editorial.md",
+              "role": "consumer",
+              "fingerprint": "a1466ae0ff61",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/pixel-art.md",
+              "role": "consumer",
+              "fingerprint": "3442aaace444",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/sketch-notes.md",
+              "role": "consumer",
+              "fingerprint": "9ef351608928",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/soft-rounded.md",
+              "role": "consumer",
+              "fingerprint": "3b326235ee0e",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/swiss-minimal.md",
+              "role": "consumer",
+              "fingerprint": "015b5f81400f",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/vintage-poster.md",
+              "role": "consumer",
+              "fingerprint": "9ba62531cf6d",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "references/visual-styles/zine.md",
+              "role": "consumer",
+              "fingerprint": "f5b08c0f8bd9",
+              "reason": "Visual-style catalog documents that image_usage: none suppresses illustration rows."
+            },
+            {
+              "path": "templates/design_spec_reference.md",
+              "role": "reference",
+              "fingerprint": "38a937b959bf",
+              "reason": "This reference mirrors the design_spec.md owner grammar and boundary."
+            },
+            {
+              "path": "workflows/generate-pptx.md",
+              "role": "producer",
+              "fingerprint": "74ce54e6ffe7",
+              "reason": "Guided Mode orchestrates confirmation persistence and conditional planning branches using this field."
+            },
+            {
+              "path": "workflows/profiles/beautify-pptx.md",
+              "role": "producer",
+              "fingerprint": "7be0b46f8b41",
+              "reason": "Beautify locks Guided Stage-2 constraints to preserve 1:1 source pagination and planned outline."
+            }
+          ]
+        },
+        {
+          "field": "outline_mode",
+          "owner_fingerprint": "501732998cf7",
           "projections": [
             {
               "path": "references/confirm-surface.md",
+              "role": "producer",
+              "fingerprint": "7e8f02b221e2",
+              "reason": "The confirmation surface produces and validates this field across Stage 1 and Stage 2 payloads."
+            },
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "00ff62ed737c",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "templates/spec_lock_reference.md",
               "role": "reference",
-              "fingerprint": "dda9d2e6f1ee",
-              "reason": "result.json field list restates the owner grammar; stage1_sha256/selection_sha256 binding added by the template-flow audit."
+              "fingerprint": "e07eb93314f9",
+              "reason": "This reference mirrors the compiled spec_lock.md owner grammar and boundary."
+            },
+            {
+              "path": "workflows/profiles/beautify-pptx.md",
+              "role": "producer",
+              "fingerprint": "9c2120fdc79d",
+              "reason": "Beautify locks Guided Stage-2 constraints to preserve 1:1 source pagination and planned outline."
+            }
+          ]
+        },
+        {
+          "field": "page_count",
+          "owner_fingerprint": "60678c3c2697",
+          "projections": [
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "061f94e37a8c",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "templates/spec_lock_reference.md",
+              "role": "reference",
+              "fingerprint": "80b1404c6c64",
+              "reason": "This reference mirrors the compiled spec_lock.md owner grammar and boundary."
+            },
+            {
+              "path": "workflows/profiles/beautify-pptx.md",
+              "role": "producer",
+              "fingerprint": "fb299e644ef3",
+              "reason": "Beautify locks Guided Stage-2 constraints to preserve 1:1 source pagination and planned outline."
+            }
+          ]
+        },
+        {
+          "field": "reference_doc",
+          "owner_fingerprint": "3f04a8fc2cac",
+          "projections": [
+            {
+              "path": "references/artifact-ownership.md",
+              "role": "reference",
+              "fingerprint": "8d76853ea0ad",
+              "reason": "This ownership matrix records how planning and confirmation fields propagate across artifacts."
+            },
+            {
+              "path": "references/confirm-surface.md",
+              "role": "producer",
+              "fingerprint": "56119eaa2709",
+              "reason": "The confirmation surface produces and validates this field across Stage 1 and Stage 2 payloads."
+            },
+            {
+              "path": "references/strategist.md",
+              "role": "producer",
+              "fingerprint": "fd4d2bb909a9",
+              "reason": "Strategist maps confirmed restrictions and defaults into design_spec.md."
+            },
+            {
+              "path": "workflows/generate-pptx.md",
+              "role": "producer",
+              "fingerprint": "ef6f7fec4d03",
+              "reason": "Guided Mode orchestrates confirmation persistence and conditional planning branches using this field."
             }
           ]
         }
@@ -2332,24 +2753,16 @@
   "coverage": {
     "exempt": [
       {
+        "glob": "scripts/docs/svg-pipeline.md",
+        "reason": "Standalone CLI/tool encyclopedia for on-demand flag lookup; never preloaded by Generate authoring or customize-animations."
+      },
+      {
+        "glob": "templates/spec_lock_reference.md",
+        "reason": "Maintainer/compiler reference for spec_lock.md; Generate Strategist runs deterministic compile-lock instead of authoring spec_lock.md by hand."
+      },
+      {
         "glob": "workflows/index.md",
         "reason": "Maintainer-only workflow inventory; never loaded during task execution."
-      },
-      {
-        "glob": "references/ai-image-comparison/README.md",
-        "reason": "Maintenance-only comparison-gallery overview; never loaded by generation roles."
-      },
-      {
-        "glob": "references/ai-image-comparison/*/_manifest.md",
-        "reason": "Generated comparison-gallery manifests; never loaded by generation roles."
-      },
-      {
-        "glob": "references/ai-image-comparison/*/_subject.md",
-        "reason": "Generated comparison-gallery subjects; never loaded by generation roles."
-      },
-      {
-        "glob": "references/image-palettes/*.md",
-        "reason": "Legacy tombstone and archived presets; _index.md forbids loading them in current generation."
       },
       {
         "glob": "scripts/README.md",
@@ -2366,6 +2779,18 @@
       {
         "glob": "scripts/docs/image.md",
         "reason": "Standalone image-tool command reference; generation roles load the owning image contracts directly, and its formula renderer section is legacy-only."
+      },
+      {
+        "glob": "scripts/docs/geo-map.md",
+        "reason": "Standalone geographic basemap tool reference; generation roles follow image-base.md for the minimal geo_map.py contract."
+      },
+      {
+        "glob": "scripts/docs/diagram-fragment.md",
+        "reason": "Standalone tool reference for diagram_fragment_svg.py; executor-base.md carries the minimal invocation contract and runtime discovery uses 'describe'."
+      },
+      {
+        "glob": "scripts/docs/data-visual.md",
+        "reason": "Standalone data_visual_svg.py reference. Executor uses the invocation contract in executor-base.md and discovers input schemas with describe."
       },
       {
         "glob": "templates/charts/charts_index.json",
@@ -2393,11 +2818,11 @@
       },
       {
         "glob": "scripts/docs/chart-recall.md",
-        "reason": "Legacy compatibility note; current planning reads the live Chart/Table registries directly."
+        "reason": "Legacy wrapper documentation. Current planning reads both Chart/Table vocabularies and validates selected references with visualization_recall.py."
       },
       {
         "glob": "scripts/docs/visualization-recall.md",
-        "reason": "Optional diagnostic-tool documentation; runtime planning reads the complete live registries directly and uses only canonical validation."
+        "reason": "Tool reference for validation and optional bilingual recall diagnostics. Planning selects from both complete vocabularies and runs visualization_recall.py validate."
       },
       {
         "glob": "scripts/pptx_shapes/data/NOTICE.md",
@@ -2429,7 +2854,7 @@
       },
       {
         "glob": "scripts/docs/svg-contract.md",
-        "reason": "Closed SVG grammar reference for checker/exporter behavior; the always-read core carries the canonical forms, and generation roles open this file only when a check fails."
+        "reason": "Closed SVG grammar reference for checker/exporter behavior; the raw SVG core carries the canonical forms, and generation roles open this file only when a check fails."
       },
       {
         "glob": "scripts/docs/confirm_ui.md",
@@ -2453,7 +2878,7 @@
       },
       {
         "glob": "scripts/docs/native-data.md",
-        "reason": "Closed Chart/Table payload grammar for checker/exporter behavior; native-data-interface.md carries the canonical forms, and generation roles open this file only when a payload check fails."
+        "reason": "Checker/exporter payload grammar outside the fixed prompt bundle. Planning may consult individual families for Native-ready decisions under plan-core.md §5.2. Executor can consult them after payload check failures."
       },
       {
         "glob": "scripts/docs/ppt-text-normalize.md",

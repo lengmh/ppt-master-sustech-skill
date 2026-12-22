@@ -12,60 +12,16 @@ The generated PPTX is a **design draft**, not a finished product. Think of it li
 
 ---
 
-## System Architecture
+## Routes and generation modes
 
-```
-User Input (PDF/DOCX/XLSX/URL/Markdown)
-    ↓
-[Source Content Conversion] → source_to_md/pdf_to_md.py / doc_to_md.py / excel_to_md.py / ppt_to_md.py / web_to_md.py
-    ↓
-[Create Project] → project_manager.py init <project_name> --format <format>
-    ↓
-[Template (optional)] — default: skip, proceed with free design
-    User names a template: copy template files into the project
-    Need a new global template: use /create-template workflow separately
-    ↓
-[Strategist] - Eight Confirmations & Design Specifications → design_spec.md + spec_lock.md
-    ↓
-[Image Acquisition] (when any row in the resource list needs AI generation or web search)
-    ↓
-[Executor]
-    ├── Visual construction: generate all SVG pages → svg_output/
-    ├── [Quality Check] svg_quality_checker.py (mandatory — must pass with 0 errors)
-    └── Notes generation: complete speaker notes → notes/total.md
-    ↓
-[Chart calibration (optional)] → verify-charts workflow (for decks containing data charts)
-    ↓
-[Visual self-check (optional, opt-in)] → visual-review workflow (only when the user explicitly requests it)
-    ↓
-[Post-processing] → total_md_split.py (split notes) → finalize_svg.py → svg_to_pptx.py
-    ↓
-Output:
-    exports/
-    ├── presentation_<timestamp>.pptx          ← Native shapes (DrawingML) — canonical output, edit & deliver from here
-    └── presentation_<timestamp>_svg.pptx      ← SVG snapshot pptx — pixel-perfect visual reference (opt-in via --svg-snapshot)
+[Routing](../workflows/routing.md) separates three jobs: generate a new deck, create a reusable template, or edit a native PPTX while preserving its source structure. A presentation supplied as a visual reference is not automatically a request to edit it. Use `inspect-reference` for a reference-only deck rather than importing it as content.
 
-    # Always written in default-flow mode (no -o)
-    backup/<timestamp>/
-    └── svg_output/                            ← Archived Executor SVG source (rerun finalize_svg → svg_to_pptx to rebuild)
-```
+| Generate PPTX | When to use it | Planning artifacts |
+|---|---|---|
+| [Quick Mode](../workflows/profiles/quick-generate.md) | Default, including a supplied template root. Image to PPTX always uses Quick. | `init --quick-generate`; author directly, without a project design spec, lock or confirmation board. |
+| [Guided Mode](../workflows/generate-pptx.md) | Explicit planning, confirmation, interactive template selection, outline review, split work or live preview. | Confirm the project and templates, then constraints. Write `design_spec.md`; `compile-lock` derives `spec_lock.md`. |
 
----
-
-## Technical Pipeline
-
-**The pipeline: AI generates SVG → post-processing converts to DrawingML (PPTX).**
-
-The full flow breaks into three stages:
-
-**Stage 1 — Content Understanding & Design Planning**
-Source documents (PDF/DOCX/URL/Markdown) are converted to structured text. The Strategist role analyzes the content, plans the slide structure, and confirms the visual style, producing a complete design specification.
-
-**Stage 2 — AI Visual Generation**
-The Executor role generates each slide as an SVG file. The output of this stage is a **design draft**, not a finished product.
-
-**Stage 3 — Engineering Conversion**
-Post-processing scripts convert SVG to DrawingML. Every shape becomes a real native PowerPoint object — clickable, editable, recolorable — not an embedded image.
+Both modes respect explicit instructions and leave unspecified dimensions unrestricted. They converge on SVG authoring, verification and a checked native draft. Editing an existing PPTX follows the separate [native editing workflow](../workflows/edit-native-pptx.md).
 
 ---
 
@@ -100,9 +56,7 @@ SVG is also the only format that simultaneously satisfies every role in the pipe
 
 ## Source Content Conversion
 
-Source documents (PDF / DOCX / EPUB / XLSX / PPTX / web pages) are normalized into Markdown before the pipeline starts — this is the source of truth Strategist reads from. Two design choices shape the converters:
-
-**Native-Python first, external binaries as fallback.** Common formats are handled by pure-Python wheels; pandoc is only invoked for the long tail of niche formats. Forcing every user to install system binaries they may not have permission for is a usability tax that doesn't pay off when 95% of inputs are docx / pdf / html.
+Use `scripts/source_to_md.py` for supported documents and URLs. Select the converter by source type; some formats require an external Pandoc executable. For chat-only material, skip source import. Keep the original inputs and generated Markdown distinct from images placed on slides.
 
 **TLS fingerprint impersonation for high-security sites.** Web fetching impersonates a Chrome TLS fingerprint by default. WeChat Official Accounts and several CDNs block Python's default `requests` handshake outright, and a single dependency that handles them is preferable to maintaining a parallel Node.js fetcher as the primary path.
 
@@ -110,7 +64,7 @@ Source documents (PDF / DOCX / EPUB / XLSX / PPTX / web pages) are normalized in
 
 ## Project Structure & Lifecycle
 
-The non-obvious bit of the project layout is `import-sources`'s **asymmetric default**: files outside the repo are *copied* in (preserving the user's original), files inside the repo are *moved* in (so intermediate artifacts don't get committed by accident). The asymmetry tracks the natural risk profile — outside-repo files are typically user assets we shouldn't disturb, inside-repo files are typically transient artifacts that should be cleaned up. A single uniform default would get one or the other case wrong every time.
+`import-sources` only moves sources that are already inside the repository's `projects/` tree. Use `--copy` to keep those originals. Other local paths are copied even when `--move` is requested.
 
 ---
 
@@ -124,7 +78,7 @@ The architectural choice worth flagging: **viewBox is in pixels, not absolute un
 
 ## Template System & Optional Path
 
-Templates are **opt-in, not default**. The default Strategist flow is free design — AI invents the visual system from the source content alone. The template path activates only on explicit user trigger.
+Templates are optional. Quick installs exact roots directly, while Guided installs selected templates between the two confirmation stages. Pass the workspace root containing `templates/` and its sibling assets. See [template architecture](templates-architecture.md).
 
 **Why default to free design.** Templates are floors that easily become ceilings: they lock the deck into the template's visual idioms regardless of how the content actually wants to be presented. Free-design layouts derive structure from the source content rather than imposing it from a fixed grammar, so the visual rhythm tracks the content rather than fighting it. Constrained mode is genuinely better in narrow cases (brand-locked decks, strongly-typed scenarios like academic defense or government report), so it stays available — but the AI doesn't proactively reach for it; the user does.
 
@@ -134,48 +88,19 @@ Templates are **opt-in, not default**. The default Strategist flow is free desig
 
 ---
 
-## Role System: Three Specialized Agents in a Single Pipeline
+## Planning and execution contracts
 
-PPT Master uses **role switching within one main agent** rather than parallel sub-agents. The choice has three connected reasons:
+Quick plans and writes slides together. Read specialist instructions when an actual slide needs them. Notes and custom animations start enabled for ordinary decks, but not for Image to PPTX unless requested. An installed template's design spec describes that template, not a project-wide planning requirement.
 
-**Why one agent, not parallel sub-agents.** Page design depends on the full upstream context — Strategist's color choices, the image resources that actually got acquired (vs failed and substituted), prior pages' visual rhythm. Sub-agents would start with a stale partial snapshot of that context and produce visually drifting decks. The same logic forbids batched page generation (e.g., five pages per turn): batching accelerates context compression and the deck's visual consistency degrades faster than the speed gain is worth.
+Guided separates the planning and authoring roles. Stage 1 selects the project contract and optional template or reference document. Stage 2 collects user constraints; leaving a field unrestricted is a valid choice. The design spec records intent and the slide outline. Compile the lock rather than hand-authoring it. During execution, use the relevant page context and locked values rather than inventing missing constraints. For a deck with several prototypes sharing a number, bind each slide by exact filename.
 
-**Why role-specialized references, not one mega prompt.** Strategist runs in "negotiate with user" mode (open-ended, conversational, willing to back up); Executor runs in "produce strict XML" mode (no improvisation, no missing attributes). Mixing both into one prompt forces the model to hold incompatible discipline in the same turn — every prompt-engineering pathology of mode-mixing shows up. Splitting into per-role files lets each role load only what it needs and discard the rest.
-
-**Eight Confirmations as the only blocking gate.** Strategist ends with eight bundled user confirmations (canvas / page count / audience / style / color / icon / typography / image) presented as one blocking decision point. After confirmation, the pipeline runs to completion without further interrupts. The reason it's bundled and singular: design choices are correlated (color affects icon library affects typography), so resolving them together produces coherent decisions, while spreading confirmations across phases would invite contradictory user inputs and force backtracking.
-
-**User-provided image analysis goes through metadata, not pixels.** When the user supplies images, Strategist runs an extractor that summarizes dimensions, EXIF orientation, dominant color, and subject — and reasons over that text. Opening image bytes directly is forbidden because the LLM doesn't need pixels to make layout decisions; it needs facts that fit on a page (aspect ratio for placement, color tone for palette compatibility, subject for slide assignment). Pixel reading would burn context for no decision-quality gain.
-
-**Per-page spec_lock re-read** is the long-deck anti-drift mechanism — full rationale in § Spec Propagation below.
-
----
-
-## Execution Discipline
-
-The pipeline is enforced by an 8-rule set in [`SKILL.md` § Global Execution Discipline](../SKILL.md) — that file is authoritative; the rules live there. They look bureaucratic but exist because LLMs default to "let me solve the whole problem in this turn", which is exactly the wrong shape for a serial pipeline where each step's output is bounded, checkpointed, and consumed by the next. The rules collectively close failure modes that surfaced repeatedly in practice: out-of-order execution, AI proxying user design decisions, cross-phase bundling, missing prerequisites, speculative pre-work, sub-agent context loss, page-batching drift, and long-deck color/font drift.
-
-The Role Switching Protocol (mandated read of `references/<role>.md` before mode change) serves two reinforcing purposes: forcing fresh role instructions into context overrides drift from the previous mode, and the visible marker in the conversation transcript creates an audit trail so the user can see when the agent moved between modes — critical when reviewing why a particular decision was made.
-
----
-
-## Spec Propagation: spec_lock.md as Execution Contract
-
-The Strategist phase produces two artifacts that look redundant but serve different masters:
-
-- `design_spec.md` — human-readable narrative; the "why" of the design (target audience, style objective, color rationale, page outline)
-- `spec_lock.md` — machine-readable execution contract; the "what" Executor must literally use (HEX colors, exact font family string, icon library choice, image resource list with status)
-
-Why both? Without `spec_lock.md`, the Executor would re-read `design_spec.md` per page during long decks and the LLM's context-compression drift would gradually mutate colors and fonts mid-deck. `spec_lock.md` is the **anti-drift mechanism** — the SKILL.md mandates `read_file <project>/spec_lock.md` before every page, so values stay verbatim across 20+ slides.
-
-`update_spec.py` propagates a post-generation change in two coordinated steps: write the new value to `spec_lock.md`, then literal-replace it across every `svg_output/*.svg`. The tool's scope is deliberately narrow — only `colors.*` (HEX values, case-insensitive replacement) and `typography.font_family` (attribute-scoped). Other fields (font sizes, icons, images, canvas) are intentionally **not supported** because their replacements would need attribute-scoped or semantic awareness whose risk/benefit doesn't justify bulk propagation. For those, edit `spec_lock.md` and re-author the affected pages.
-
-The tool refuses to back up: it relies on git for revert. Adding a backup mechanism would just duplicate git's job and create stale snapshots.
+For a deck-wide color or font-family substitution, [update_spec.py](../scripts/docs/update_spec.md) updates declared Guided constraints, recompiles the lock and stages both files with the SVG changes. Older standalone locks still support direct updates. In a lock-free Quick project, revise the authoring files instead.
 
 ---
 
 ## Image Acquisition & Embedding
 
-Two architectural decisions shape this phase:
+Acquisition and placement are separate decisions.
 
 **Provider-specific config keys, not a generic `IMAGE_API_KEY`.** Every backend takes its own `OPENAI_API_KEY` / `MINIMAX_API_KEY` / etc. and the active one is selected by an explicit `IMAGE_BACKEND=<name>`. A unified `IMAGE_API_KEY` field looks tidier on first glance but causes silent confusion when a user has multiple providers configured at once and isn't sure which one is active — the kind of fault that surfaces only as "image generation gives weird results" with no clear failure point. Forcing per-provider keys makes "which backend am I using" a config-readable fact, not an inference.
 
@@ -183,24 +108,11 @@ Two architectural decisions shape this phase:
 
 **External refs during development, two divergent embedding strategies for delivery.** While editing in `svg_output/`, images are external file references — fast iteration, single-source-of-truth replacement. The two delivery artifacts then diverge: `svg_final/` Base64-inlines (a folder of self-contained SVGs that IDE preview, browser, and the preview pptx can all open without missing the bitmap dependencies); native pptx instead copies bitmaps into the PPTX media folder and uses `<a:srcRect>` to express the cropping. The split exists because Base64 inside DrawingML works but bloats file size 3-4×, while file-referenced bitmaps are PowerPoint's native idiom for which `<a:srcRect>` is the canonical crop expression — wrong tool in either direction would cost editability or file size.
 
-**Three-dimensional AI image lock at Strategist time.** When the deck includes AI-generated images, Strategist decides three orthogonal dimensions up front — `rendering` (visual style family: vector-illustration / editorial / 3d-isometric / sketch-notes / …), `palette` (how the deck's HEX values are *used*: proportion + role + temperament), `type` (per-image internal composition: background / hero / framework / comparison / …). The first two are deck-wide and written into `spec_lock.md`; Image_Generator then assembles every per-image prompt from the single locked rendering + palette plus a per-image type, instead of re-deciding style per image. Without this, every image gets its own style drift and the deck reads as a stack of unrelated illustrations. This is the visual-cohesion dual of `spec_lock`'s typography/color anti-drift mechanism, just one level upstream of pixels. Strategist surfaces ≥3 candidate `rendering × palette` combinations to the user during the Eight Confirmations — never auto-locking a single combination silently, because the choice has far-reaching deck-wide consequences and the user's taste is the only oracle for it.
+**Image direction.** Rendering describes the medium, lighting and surface treatment. Use the deck's color anchors instead of selecting an independent image palette. In Guided Mode, list placed images in §VIII of the project spec and keep their source, crop policy and acquisition status consistent with actual use.
 
----
+## Image and data composition
 
-## Image-Text Layout: Primary Structures + Modifier Layers
-
-The catalog of *how an image is placed on a slide* (full vocabulary in [`references/image-layout-patterns.md`](../references/image-layout-patterns.md)) splits 72 numbered techniques into two layers that compose freely:
-
-- **Primary Structures** (container layouts / image-as-canvas + native overlay / multi-image compositions) — the page's bones. One or more per page; cross-Primary combinations like *side-by-side comparison + image-as-canvas annotation* are legitimate.
-- **Modifier Layers** (non-rectangular clips / overlays & masks / texture / special techniques) — finish. Any number per page, stacked on top of the Primary.
-
-**Why explicit composition, not "one primary per page".** The AI failure mode this catalog fights isn't *over-combining*, it's *under-using*: defaulting every image page to bare `#2 left-third` or `#48 side-by-side` with no Modifier on top, producing visually flat, "AI-default" layouts. The earlier rule "one primary layout per page; modifiers compose" sounded principled but reinforced the under-use — the AI read it as permission to skip the Modifier layer entirely. The current framing flips the encouragement: combining is normal, single-Primary-no-Modifier is the case that needs justification.
-
-**Why the layers are physically separated, not just tagged.** Patterns are reorganized so all Primary structures appear first, then all Modifiers — a Strategist or Executor reading the file once internalizes the two-layer mental model from the table of contents alone. Numbers are stable identifiers (`#38` is still image-as-canvas + annotation cards regardless of where it sits in the file), so existing references across `spec_lock.md`, `design_spec.md §VIII`, executor logs, and historical examples all keep resolving.
-
-**Why composition flows through Strategist's resource list, not just Executor's improvisation.** The `Layout pattern` column in `§VIII Image Resource List` accepts a `#<id> + #<id> ...` expression — Primary id plus optional Modifier ids — so the composition is declared *before* SVG generation, audited by `svg_quality_checker`, and survives session re-entry. Pushing composition onto Executor alone would lose it on context compression in long decks; encoding it in the spec_lock-adjacent resource list makes it a piece of the design contract.
-
-**Why true hard constraints stay upstream.** Cross-cutting technical constraints (`<clipPath>` only on `<image>`, `fill-opacity` instead of `rgba()`, no `<mask>`, alpha-effect routing) live exclusively in [`shared-standards.md`](../references/shared-standards.md). The layout patterns file points at them with one-line references rather than restating — so when a constraint relaxes (e.g., a new DrawingML feature becomes reliable), only one file changes, and a stale duplicate in patterns can't silently keep enforcing the old rule.
+The [layout catalog](../references/image-layout-patterns.md) supplies optional structures (P), modifiers (M), prepared asset treatments (A) and continuity across pages (C). Keep editable labels and numbers native. Resolve charts and tables by their qualified catalog keys: some entries use generators rather than files. Use `data_visual_svg.py` for generated data visuals and `diagram_fragment_svg.py` for diagrams such as word clouds.
 
 ---
 
@@ -231,19 +143,9 @@ The architectural reasons worth knowing here:
 
 ## Post-Processing Pipeline
 
-> Why each artifact and module exists in the engineering conversion stage, and which workflows would break if you delete it. Read this before considering any simplification of `svg_final/` / `finalize_svg.py` / `svg_to_pptx.py`.
+Run `project_manager.py quick-verify` with the mode and options used to author the project. It checks source SVGs, produces `validation/preview/draft.pptx` and reports postflight and delivery results. Review typography, warnings and the contact sheet when available. If a defect changes the source, verify again.
 
-### Four artifacts, four workflows
-
-The post-processing stage produces four artifacts. Each one serves a workflow that nothing else in the pipeline can replace.
-
-| Artifact | Workflow it serves | Why nothing else replaces it |
-| --- | --- | --- |
-| `svg_output/` | source of truth, manual editing, `update_spec.py`, `svg_quality_checker.py` | only directory whose contents are authored, not derived |
-| `svg_final/` | IDE inline preview (VSCode/Cursor open `.svg` directly), browser open of a single page | `.pptx` is not openable in IDEs; `svg_output/` won't render fully because of external icon / image refs |
-| `exports/<name>_<ts>.pptx` (native) | primary deliverable — editable in PowerPoint with DrawingML shapes | only artifact whose shapes the user can resize / recolor / restyle natively in PowerPoint |
-| `exports/<name>_<ts>_svg.pptx` (preview, opt-in via `--svg-snapshot`) | cross-platform single-file distribution, multi-page browse, email attachment | self-contained, multi-page, opens in PowerPoint / Keynote / WPS / LibreOffice; an `svg_final/` folder is harder to distribute. Off by default — live preview already provides the SVG visual reference for dev/diagnostic work |
-| `backup/<ts>/svg_output/` (always written in default-flow mode) | re-export from frozen SVG sources without re-running the LLM, archival | the only persisted copy of the Executor's raw SVG source after the project has been edited downstream |
+`svg_to_pptx.py <project_path> --publish-draft` promotes the verified bytes to `exports/` and snapshots `svg_output/` under `backup/`. It does not regenerate the deck. Keep draft files out of `exports/`. `svg_final/` is an optional derived preview, not a prerequisite for native Quick export.
 
 ### The `svg_finalize/` package has TWO consumers
 
@@ -296,4 +198,4 @@ The interesting design choice is the animation **anchor**, not the effect list.
 
 ## Standalone Workflows
 
-Six capabilities (`create-template`, `verify-charts`, `customize-animations`, `live-preview`, `generate-audio`, `visual-review`) live as standalone workflows rather than pipeline steps. Each is sparsely triggered — per-template, per-chart-deck, per-animation-tuning request, per-complaint, per-video-export, per explicit visual-review request — not per-deck. Folding any into the default pipeline would either run unnecessary steps for the majority of users (added latency and failure surface) or force a one-size-fits-all narrowing of the main flow. Keeping them opt-in lets the deck-generation pipeline stay tight and predictable while making the capability available when its trigger condition fires; each `workflows/<name>.md` is self-contained and loaded on demand, so paying the prompt-context cost is also opt-in.
+Create Template is a top-level route. Chart verification, motion, live preview, narration and visual review are supporting stages, not additional routes. Consult [routing](../workflows/routing.md) for the trigger and mode of each stage.

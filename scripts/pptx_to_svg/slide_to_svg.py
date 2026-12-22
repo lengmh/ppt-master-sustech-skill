@@ -63,7 +63,7 @@ from .effect_to_svg import (
     convert_effects,
     unsupported_target_effect_metadata,
 )
-from .emu_units import NS, Xfrm, fmt_num, format_canvas_px_from_emu
+from .emu_units import NS, Xfrm, fmt_num, format_canvas_px_from_emu, parse_xfrm
 from .fill_to_svg import FillResult, resolve_fill
 from .formula_import import (
     A14_NS,
@@ -124,6 +124,7 @@ class AssemblyContext:
     palette: ColorPalette | None
     pkg: OoxmlPackage
     slide_part: PartRef
+    theme: PartRef | None = None
     slide_number: int | None = None
     theme_fonts: dict[str, str] = field(default_factory=dict)
     media_subdir: str = "images"
@@ -149,6 +150,7 @@ class AssemblyContext:
     defs: list[str] = field(default_factory=list)
     media: dict[str, bytes] = field(default_factory=dict)
     group_fills: list[FillResult | None] = field(default_factory=list)
+    group_transforms: list[Xfrm] = field(default_factory=list)
 
     def bind_palette(self) -> None:
         """Route tolerant color diagnostics through the current object context."""
@@ -257,6 +259,7 @@ def assemble_slide(
         palette=palette,
         pkg=pkg,
         slide_part=slide.part,
+        theme=pkg.resolve_theme(slide.master),
         slide_number=pkg.first_slide_number + slide.index - 1,
         theme_fonts=theme_fonts or {},
         media_subdir=media_subdir,
@@ -375,6 +378,7 @@ def assemble_part_solo(
         palette=palette,
         pkg=pkg,
         slide_part=part,
+        theme=pkg.resolve_theme(part if role == "master" else parent_master),
         theme_fonts=theme_fonts or {},
         media_subdir=media_subdir,
         embed_images=embed_images,
@@ -459,6 +463,11 @@ def _convert_node(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) -> 
     ctx.current_node = node
     try:
         if node.hidden and not ctx.keep_hidden:
+            ctx.diagnose(
+                "author-hidden-omitted",
+                "Source shape is marked hidden by its author",
+                "exclude the hidden shape and its children from the SVG view",
+            )
             return ""
         if node.kind == SHAPE:
             return _convert_shape(node, ctx, top_level=top_level)
@@ -594,6 +603,32 @@ def _convert_shape(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
         node.inherited_body_properties,
     )
     is_vertical = is_vertical_txbody(tx_body, node.xfrm)
+    source_xfrm = sp_pr.find("a:xfrm", NS) if sp_pr is not None else None
+    source_frame = (
+        parse_xfrm(source_xfrm)
+        if source_xfrm is not None and source_xfrm.find("a:ext", NS) is not None
+        else node.xfrm
+    )
+    if (
+        (source_frame.w <= 0 or source_frame.h <= 0)
+        and tx_body is not None
+        and any(element.text for element in tx_body.iter(f"{{{NS['a']}}}t"))
+        and (
+            node.placeholder is None
+            or _shape_scope(ctx) == "slide"
+            or (sp_pr is not None and sp_pr.find("a:xfrm", NS) is not None)
+        )
+    ):
+        # Report explicit collapsed frames even when placeholder inheritance
+        # recovers their geometry. Standalone guides can await inheritance.
+        ctx.diagnose(
+            "degenerate-text-frame",
+            "Text has a nonpositive source frame: "
+            + " ".join(fmt_num(value) for value in (
+                source_frame.x, source_frame.y, source_frame.w, source_frame.h,
+            )),
+            "retain text using available placeholder geometry or source overflow",
+        )
     block_formula = _block_formula_zone(tx_body)
     block_formula_failed = False
     if block_formula is not None and not is_vertical:
@@ -715,7 +750,24 @@ def _convert_shape(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
         else _counter_reflected_text_svg(text_result.svg, node.xfrm)
     )
 
-    if is_vertical:
+    warp = export_tx_body.find("a:bodyPr/a:prstTxWarp", NS) if export_tx_body is not None else None
+    warped = warp is not None and warp.get("prst") not in {None, "textNoShape"}
+    # Relationship ids are local to the original slide. Rebuilding a run
+    # must resolve its target rather than copying the id into a new part.
+    can_restore_body = (
+        export_tx_body is not None and geom is not None and bool(geom_xml)
+        and not text_result.contains_inline_formula and not has_relationship_attributes(export_tx_body)
+    )
+    if warped and not can_restore_body:
+        ctx.diagnose(
+            "native-text-warp-unavailable",
+            f"Rebuilding this shape will lose prstTxWarp {warp.get('prst')} because its txBody cannot be reused",
+            "keep the source object unchanged to retain its warp",
+        )
+    if is_vertical and warped and can_restore_body:
+        # Keep the vertical preview and native warp on a single editable shape.
+        visible_text_svg = _vertical_warp_preview(visible_text_svg, node.xfrm)
+    elif is_vertical:
         # Vertical text: geometry + image in one group, text in separate group
         geom_inner = (blip_image + "\n" + geom_xml) if blip_image else geom_xml
         shape_xml = _wrap_shape_group(
@@ -727,9 +779,13 @@ def _convert_shape(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
         )
         if not visible_text_svg:
             return shape_xml
+        text_frame_attr = ""
+        if text_result.frame is not None:
+            text_frame = " ".join(fmt_num(value, 8) for value in text_result.frame)
+            text_frame_attr = f' data-pptx-frame="{text_frame}"'
         text_group = (
             f'<g id="{ctx.group_id_prefix}shape-{node.spid or ctx.shape_seq[0]}-text"'
-            f' data-name="{_xml_escape(node.name)} text">\n'
+            f' data-name="{_xml_escape(node.name)} text"{text_frame_attr}>\n'
             f"{visible_text_svg}\n</g>"
         )
         return f"{shape_xml}\n{text_group}"
@@ -740,11 +796,7 @@ def _convert_shape(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
         inner_parts.append(blip_image)
     if geom_xml:
         inner_parts.append(geom_xml)
-    if (
-        export_tx_body is not None
-        and geom is not None
-        and not text_result.contains_inline_formula
-    ):
+    if can_restore_body:
         inner_parts.append(
             _txbody_metadata(
                 export_tx_body,
@@ -904,6 +956,29 @@ def _text_property_child_key(child: ET.Element) -> str:
         if name in names:
             return key
     return name
+
+
+def _vertical_warp_preview(text_svg: str, xfrm: Xfrm) -> str:
+    """Return slide-positioned vertical text to its owning shape's coordinates."""
+    if not text_svg or not xfrm.to_svg_transform():
+        return text_svg
+    # Invert the shape transform in reverse order. A flip is its own inverse.
+    reflection = copy.copy(xfrm)
+    reflection.rot = 0
+    rotation = Xfrm(xfrm.x, xfrm.y, xfrm.w, xfrm.h, rot=-xfrm.rot).to_svg_transform()
+    if rotation:
+        wrapper = ET.fromstring(f"<g>{text_svg}</g>")
+        if any(text.get("transform") for text in wrapper.iter("text")):
+            # Sideways glyphs already rotate around their own baseline.
+            # Apply the inverse frame rotation separately from that rotation.
+            wrapper.set("data-pptx-text-flip-compensation", "true")
+            wrapper.set("transform", rotation)
+            text_svg = ET.tostring(wrapper, encoding="unicode")
+        else:
+            for text in wrapper.iter("text"):
+                text.set("transform", rotation)
+            text_svg = "".join(ET.tostring(child, encoding="unicode") for child in wrapper)
+    return _counter_reflected_text_svg(text_svg, reflection)
 
 
 def _counter_reflected_text_svg(text_svg: str, xfrm: Xfrm) -> str:
@@ -1074,6 +1149,13 @@ def _render_block_formula(
     top_level: bool,
 ) -> str:
     """Emit one canonical block marker and a dependency-free SVG preview."""
+    if node.xfrm.w <= 0 or node.xfrm.h <= 0:
+        ctx.diagnose(
+            "formula-degenerate-frame",
+            "Source formula has a missing or nonpositive frame: "
+            + _object_metadata(node, ctx)["data-pptx-frame"],
+            "retain the formula content and exact frame; no positive frame is invented",
+        )
     x = fmt_num(node.xfrm.x)
     y = fmt_num(node.xfrm.y)
     width = fmt_num(node.xfrm.w)
@@ -1132,10 +1214,6 @@ def _txbody_metadata(
     visible_text_svg: str,
 ) -> str:
     """Preserve the native text body while its visible SVG remains authoritative."""
-    if has_relationship_attributes(tx_body):
-        # Relationship ids are part-local and cannot be copied into a newly
-        # generated slide without rebuilding the relationship target.
-        return ""
     raw = ET.tostring(tx_body, encoding="utf-8")
     encoded = base64.b64encode(raw).decode("ascii")
     wrapper = ET.fromstring(
@@ -1202,9 +1280,13 @@ def _resolve_geometry(node: ShapeNode, sp_pr: ET.Element | None) -> GeomResult |
 
     if geom is None:
         return None
+    # An evaluated path can retain a collapsed axis without inventing a frame.
+    # Mirror/native validation still decides whether that source is exportable.
     permits_degenerate_axis = (
         node.kind == CONNECTOR
         or prst in CONNECTOR_PRESET_TYPES
+        or (node.xfrm.w >= 0 and node.xfrm.h >= 0
+            and (node.xfrm.w > 0 or node.xfrm.h > 0))
     )
     if (
         not permits_degenerate_axis
@@ -1221,8 +1303,17 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
     if geom is None:
         geom = _resolve_geometry(node, sp_pr)
     if geom is None:
+        if sp_pr is not None and any(
+            sp_pr.find(path, NS) is not None
+            for path in ("a:prstGeom", "a:custGeom")
+        ):
+            ctx.diagnose(
+                "geometry-omitted",
+                "Source geometry could not be recovered at frame "
+                + _object_metadata(node, ctx)["data-pptx-frame"],
+                "retain any text/image content; no replacement geometry is invented",
+            )
         return ""
-
     # Resolve style defaults early so markers can adopt the theme stroke color
     # when <a:ln> doesn't carry an explicit solidFill.
     try:
@@ -1237,7 +1328,8 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
         )
         style_defaults = {}
 
-    # Fill / stroke / effect
+    # Project gradients against the same frame that the SVG will expose.
+    frame = _svg_frame(node)
     try:
         fill = resolve_fill(
             sp_pr,
@@ -1245,6 +1337,7 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
             id_prefix="g",
             id_seq=ctx.grad_seq,
             group_fill=ctx.group_fills[-1] if ctx.group_fills else None,
+            gradient_size=frame[2:],
         )
     except ValueError as exc:
         if ctx.strict:
@@ -1257,17 +1350,13 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
         fill = FillResult.none_fill()
     try:
         stroke = resolve_stroke(
-            sp_pr,
+            _effective_shape_stroke_properties(node, ctx, sp_pr),
             ctx.palette,
             id_prefix="m",
             id_seq=ctx.marker_seq,
             style_stroke_default=style_defaults.get("stroke"),
-            gradient_frame=(
-                node.xfrm.x,
-                node.xfrm.y,
-                node.xfrm.w,
-                node.xfrm.h,
-            ),
+            tolerant_diagnostic=None if ctx.strict else ctx.diagnose,
+            gradient_frame=frame,
         )
     except ValueError as exc:
         if ctx.strict:
@@ -1285,6 +1374,7 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
             id_prefix="fx",
             id_seq=ctx.filter_seq,
             target_rotation_degrees=node.effective_rotation,
+            target_transforms=(*ctx.group_transforms, node.xfrm),
         )
     except ValueError as exc:
         if ctx.strict:
@@ -1326,6 +1416,30 @@ def _build_geometry_xml(node: ShapeNode, sp_pr: ET.Element | None,
         # Skip emitting stroke="none" to keep markup tight.
         pass
 
+    if (
+        (node.xfrm.w <= 0 or node.xfrm.h <= 0)
+        and not (
+            (node.kind == CONNECTOR or geom.attrs.get("data-pptx-prst") in CONNECTOR_PRESET_TYPES)
+            and node.xfrm.w >= 0 and node.xfrm.h >= 0
+            and (node.xfrm.w > 0 or node.xfrm.h > 0)
+        )
+    ):
+        # Restoring evaluated zero-axis paths must not resurrect empty,
+        # explicitly unpainted text-box outlines as exportable source content.
+        if (
+            node.kind == SHAPE
+            and attrs.get("fill", "none") == "none"
+            and attrs.get("stroke", "none") == "none"
+            and not any(key in attrs for key in ("filter", "marker-start", "marker-end"))
+        ):
+            return ""
+        ctx.diagnose(
+            "geometry-degenerate-frame",
+            "Source geometry has a missing or degenerate frame: "
+            + _object_metadata(node, ctx)["data-pptx-frame"],
+            "retain evaluated geometry and the exact source frame",
+        )
+
     semantic_attrs = {
         **geom.attrs,
         **_object_metadata(node, ctx),
@@ -1362,14 +1476,64 @@ def _resolve_shape_style_defaults(node: ShapeNode, ctx: AssemblyContext) -> dict
         if fill_color:
             defaults["fill"] = fill_color
 
-    ln_ref = style.find("a:lnRef", NS)
-    if ln_ref is not None and ln_ref.attrib.get("idx", "").strip() != "0":
-        line_color = _resolve_ref_color(ln_ref, ctx)
-        if line_color:
-            defaults["stroke"] = line_color
-            defaults.setdefault("stroke-width", "1")
-
     return defaults
+
+
+def _effective_shape_stroke_properties(
+    node: ShapeNode,
+    ctx: AssemblyContext,
+    sp_pr: ET.Element | None,
+) -> ET.Element | None:
+    """Resolve the referenced theme line before applying local line overrides."""
+    reference = node.xml.find("p:style/a:lnRef", NS)
+    if reference is None or reference.get("idx") == "0":
+        return sp_pr
+    try:
+        index = int(reference.get("idx", ""))
+    except ValueError:
+        raise ValueError("Invalid theme line style index") from None
+    styles = (
+        ctx.theme.xml.findall("a:themeElements/a:fmtScheme/a:lnStyleLst/a:ln", NS)
+        if ctx.theme is not None else []
+    )
+    if not 1 <= index <= len(styles):
+        ctx.diagnose(
+            "theme-line-reference-omitted",
+            f"Theme line style {index} cannot be resolved",
+            "retain the local outline without inventing a theme stroke",
+        )
+        return sp_pr
+
+    line = copy.deepcopy(styles[index - 1])
+    reference_color = find_color_elem(reference)
+    if reference_color is not None:
+        for owner in line.iter():
+            for child in list(owner):
+                if child.tag == f"{{{NS['a']}}}schemeClr" and child.get("val") == "phClr":
+                    color = copy.deepcopy(reference_color)
+                    color.extend(copy.deepcopy(list(child)))
+                    owner[list(owner).index(child)] = color
+
+    local_line = sp_pr.find("a:ln", NS) if sp_pr is not None else None
+    if local_line is not None:
+        line.attrib.update(local_line.attrib)
+        exclusive_children = (
+            {"noFill", "solidFill", "gradFill", "pattFill", "blipFill", "grpFill"},
+            {"prstDash", "custDash"},
+            {"round", "bevel", "miter"},
+        )
+        for local in local_line:
+            name = local.tag.rsplit("}", 1)[-1]
+            family = next((names for names in exclusive_children if name in names), {name})
+            for inherited in list(line):
+                if inherited.tag.rsplit("}", 1)[-1] in family:
+                    line.remove(inherited)
+        # Remove inherited families only. Keep all local siblings so the
+        # stroke resolver can reject duplicate joins, paints and dashes.
+        line.extend(copy.deepcopy(list(local_line)))
+    properties = ET.Element(f"{{{NS['p']}}}spPr")
+    properties.append(line)
+    return properties
 
 
 def _resolve_text_style_default(node: ShapeNode, ctx: AssemblyContext) -> str:
@@ -1626,9 +1790,9 @@ def _convert_picture(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) 
             "replace only this picture with a visible placeholder",
         )
         return _fallback_node_svg(node, ctx, top_level=top_level)
+    _diagnose_picture_result(ctx, result)
     if not result.svg:
         return ""
-    _diagnose_picture_result(ctx, result)
     ctx.media.update(result.media)
     effect = convert_effects(
         sp_pr,
@@ -1636,6 +1800,7 @@ def _convert_picture(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) 
         id_prefix="fx",
         id_seq=ctx.filter_seq,
         target_rotation_degrees=node.effective_rotation,
+        target_transforms=(*ctx.group_transforms, node.xfrm),
     )
     ctx.defs.extend(effect.defs)
     effect_metadata = dict(effect.metadata)
@@ -1707,6 +1872,15 @@ def _convert_connector(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool
 
 def _convert_group(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) -> str:
     """Render group contents flat (children already remapped to slide space)."""
+    if node.children and (
+        (node.xfrm.w == 0 and node.xfrm.ch_w is not None and node.xfrm.ch_w > 0)
+        or (node.xfrm.h == 0 and node.xfrm.ch_h is not None and node.xfrm.ch_h > 0)
+    ):
+        ctx.diagnose(
+            "group-collapsed-axis",
+            "The source group maps a positive child-coordinate extent to a zero frame axis",
+            "retain the source coordinate mapping; child geometry may collapse or be omitted",
+        )
     parent_fill = ctx.group_fills[-1] if ctx.group_fills else None
     group_properties = node.xml.find("p:grpSpPr", NS)
     try:
@@ -1716,6 +1890,7 @@ def _convert_group(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
             id_prefix="g",
             id_seq=ctx.grad_seq,
             group_fill=parent_fill,
+            gradient_size=(node.xfrm.w, node.xfrm.h),
         )
     except ValueError as exc:
         if ctx.strict:
@@ -1736,12 +1911,14 @@ def _convert_group(node: ShapeNode, ctx: AssemblyContext, *, top_level: bool) ->
 
     inner_parts: list[str] = []
     ctx.group_fills.append(group_fill)
+    ctx.group_transforms.append(node.xfrm)
     try:
         for child in node.children:
             chunk = _convert_node(child, ctx, top_level=False)
             if chunk:
                 inner_parts.append(chunk)
     finally:
+        ctx.group_transforms.pop()
         ctx.group_fills.pop()
     if not inner_parts:
         return ""
@@ -1779,6 +1956,13 @@ def _convert_graphic_fallback(node: ShapeNode, ctx: AssemblyContext,
     """
     graphic_data = node.xml.find("a:graphic/a:graphicData", NS)
     uri = graphic_data.attrib.get("uri", "graphicFrame") if graphic_data is not None else "graphicFrame"
+    if node.xfrm.w <= 0 or node.xfrm.h <= 0:
+        ctx.diagnose(
+            "graphic-degenerate-frame",
+            "Source graphic has a missing or nonpositive frame: "
+            + _object_metadata(node, ctx)["data-pptx-frame"],
+            "retain recoverable content and the exact frame; no positive frame is invented",
+        )
 
     if uri == "http://schemas.openxmlformats.org/drawingml/2006/table":
         rendered, replacement_attrs, payload_metadata = _render_graphic_table(
@@ -1875,6 +2059,12 @@ def _convert_graphic_fallback(node: ShapeNode, ctx: AssemblyContext,
             extra_attrs=[f'{_SOURCE_PROXY_ATTRIBUTE}="native-restore"'],
         )
 
+    if ctx.render_graphic_previews:
+        ctx.diagnose(
+            "graphic-preview-unavailable",
+            f"Source graphic {uri} has no recoverable visual preview",
+            "retain native metadata when available and display the labelled source-frame placeholder",
+        )
     label = uri.rsplit("/", 1)[-1]
     placeholder = (
         f'<rect x="{fmt_num(node.xfrm.x)}" y="{fmt_num(node.xfrm.y)}" '
@@ -2240,9 +2430,9 @@ def _render_graphic_preview(node: ShapeNode, ctx: AssemblyContext) -> str:
         asset_name_map=ctx.asset_name_map,
         strict=ctx.strict,
     )
+    _diagnose_picture_result(ctx, result)
     if not result.svg:
         return ""
-    _diagnose_picture_result(ctx, result)
     ctx.media.update(result.media)
     return result.svg
 
@@ -2279,6 +2469,7 @@ def _emit_background(slide: SlideRef, ctx: AssemblyContext,
             bg_pr, ctx.palette,
             id_prefix="bg", id_seq=ctx.grad_seq,
             placeholder_hex=placeholder_hex,
+            gradient_size=(w, h),
         )
         ctx.defs.extend(fill.defs)
         if not fill.attrs:
@@ -2323,6 +2514,7 @@ def _emit_part_background(slide: SlideRef, ctx: AssemblyContext,
         bg_pr, ctx.palette,
         id_prefix="bg", id_seq=ctx.grad_seq,
         placeholder_hex=placeholder_hex,
+        gradient_size=(w, h),
     )
     ctx.defs.extend(fill.defs)
     if not fill.attrs:
@@ -2587,6 +2779,12 @@ def _geometry_group_attrs(geom: GeomResult | None) -> list[str]:
     return attrs
 
 
+def _svg_frame(node: ShapeNode) -> tuple[float, float, float, float]:
+    """Return the source object's local frame at the serialized SVG precision."""
+    xfrm = node.xfrm
+    return round(xfrm.x, 8), round(xfrm.y, 8), round(xfrm.w, 8), round(xfrm.h, 8)
+
+
 def _object_metadata(
     node: ShapeNode,
     ctx: AssemblyContext,
@@ -2602,12 +2800,7 @@ def _object_metadata(
         GRAPHIC: "graphic-frame",
     }.get(node.kind, node.kind)
     shape_id = node.spid or fallback_shape_id
-    frame = " ".join((
-        fmt_num(node.xfrm.x, 8),
-        fmt_num(node.xfrm.y, 8),
-        fmt_num(node.xfrm.w, 8),
-        fmt_num(node.xfrm.h, 8),
-    ))
+    frame = " ".join(fmt_num(value, 8) for value in _svg_frame(node))
     attrs = {
         "data-pptx-object": object_kind,
         "data-pptx-shape-id": shape_id,

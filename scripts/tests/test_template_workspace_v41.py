@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from xml.etree import ElementTree as ET
 
 import pytest
 
@@ -162,6 +163,23 @@ def test_sustech_nested_image_references_resolve() -> None:
     assert references
 
 
+def test_sustech_layouts_keep_authoring_instructions_out_of_fixed_text() -> None:
+    templates = SUSTECH_WORKSPACE / "templates"
+    for path in sorted(templates.glob("03_content*.svg")):
+        root = ET.parse(path).getroot()
+        fixed = [
+            node.text for node in root.findall(".//{*}text")
+            if node.get("data-pptx-layer") == "layout"
+        ]
+        assert fixed == ["Southern University of Science and Technology"], path.name
+        carriers = root.findall(".//*[@data-pptx-carrier='true']")
+        assert {node.text for node in carriers} == {
+            "{{PAGE_TITLE}}", "{{SECTION_NAME}}", "{{CONTENT_AREA}}", "{{PAGE_NUM}}",
+        }
+    cover = ET.parse(templates / "01_cover.svg")
+    assert cover.find(".//*[@id='cover-brand-card-title']").text == "南方科技大学"
+
+
 def test_sustech_checker_registrar_and_index_contract() -> None:
     result = check_template_dir(SUSTECH_WORKSPACE, require_brief_lock=True)
     assert result["passed"], result["errors"]
@@ -280,6 +298,7 @@ def test_lock_free_registrar_dry_run_uses_spec_and_template_assets(
             template_id,
             "--kind",
             kind,
+            "--builtin",
             "--dry-run",
         ],
         cwd=REPO_ROOT,

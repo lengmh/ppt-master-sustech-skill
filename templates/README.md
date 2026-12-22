@@ -4,7 +4,7 @@
 
 Brand, Style, Layout, and Deck are independent kinds, not stages of one inheritance hierarchy — each owns a different segment.
 
-| Kind | Owns | Does not own | Discovery index |
+| Kind | Owns | Does not own | Built-in index |
 |---|---|---|---|
 | [`brands/`](./brands/) | Identity: color, typography, logo, voice, icon style | Page structure or SVG roster | [`brands_index.json`](./brands/brands_index.json) |
 | [`styles/`](./styles/) | Direction/method: communication method, visual language, composition rhythm, information-expression defaults | Official identity, current-project application, structure, or roster | [`styles_index.json`](./styles/styles_index.json) |
@@ -13,7 +13,9 @@ Brand, Style, Layout, and Deck are independent kinds, not stages of one inherita
 
 PowerPoint package objects are compilation targets, not kinds: Theme values and identity assets project from resolved identity rules (Brand, Deck, or the current project); Layout rules project into Master/Layout/Placeholder topology, semantic text roles, and spatial behavior; Deck combines both with descriptive application context and actual prototypes; Style guides method and expression without creating a package object or overriding resolved identity. Downstream planning decides which prototypes and content to use and records the exporter values, so one compiled Master may hold both structural geometry and brand visuals under separately owned rules.
 
-New workspaces enter [`Create Template`](../workflows/create-template.md), which dispatches exactly one child ([`Create Brand`](../workflows/create-template/create-brand.md), [`Create Style`](../workflows/create-template/create-style.md), [`Create Layout`](../workflows/create-template/create-layout.md), [`Create Deck`](../workflows/create-template/create-deck.md)). Selection, mode defaults, preselection, `library` / `explicit` labels, cardinality, and installation are owned by [`routing.md`](../workflows/routing.md) §7 and [`apply-template-workspace`](../workflows/stages/apply-template-workspace.md).
+New workspaces enter [`Create Template`](../workflows/create-template.md), which dispatches exactly one child ([`Create Brand`](../workflows/create-template/create-brand.md), [`Create Style`](../workflows/create-template/create-style.md), [`Create Layout`](../workflows/create-template/create-layout.md), [`Create Deck`](../workflows/create-template/create-deck.md)). Selection and installation follow [`routing.md`](../workflows/routing.md) §7 and [`apply-template-workspace`](../workflows/stages/apply-template-workspace.md).
+
+Official workspaces live in `templates/<kind_dir>/<id>/` with tracked indexes above. Create Template defaults to Git-ignored `templates/local/<kind_dir>/<id>/` and its local `<kind_dir>_index.json`. Only built-in maintenance uses `--builtin`; see [`template-tools.md`](../scripts/docs/template-tools.md#register_templatepy).
 
 ## Orthogonal contracts
 
@@ -22,7 +24,7 @@ New workspaces enter [`Create Template`](../workflows/create-template.md), which
 | Template kind | `brand` / `style` / `layout` / `deck` | Which reusable contract the package owns |
 | Selection source | `library` / `explicit` | Discovery provenance only (index-derived root vs exact unregistered root); no semantic effect |
 | Internal creation strategy | `standard` / `fidelity` / `mirror` | AI-derived Create Layout/Deck implementation (author a compact or broad roster, or materialize validated source facts); persisted for tools, never a user choice |
-| Internal application plan | `template_reuse_scope` plus optional `template_adherence` | Strategist-derived literal, structural, or style-only use and strict/adaptive exporter behavior |
+| Internal application plan | `template_reuse_scope` plus optional `template_adherence` | Guided Mode Strategist (or Quick Mode active context) derives literal, structural, or style-only use and strict/adaptive exporter behavior |
 | PPTX structure | `flat` / `structured` | Plans using template structure compile declared Masters and Layouts; Style-only, style-scope, brand-only, and free design stay Slide-local; a Style beside Layout/Deck never changes the structure plan |
 
 Never use these axes as synonyms or expose them as a mode matrix; a mirror-created deck is an ordinary reusable `deck` and forces no future page count or order.
@@ -45,7 +47,14 @@ Never use these axes as synonyms or expose them as a mode matrix; a mirror-creat
 
 ## Visualization Templates
 
-Page-local Shape-first catalog families, not kinds: Chart — value-driven geometry (33), planning map [`chart-vocabulary.md`](./charts/chart-vocabulary.md), index [`charts_index.json`](./charts/charts_index.json); Table — row × column fact grid (6), [`table-vocabulary.md`](./tables/table-vocabulary.md), [`tables_index.json`](./tables/tables_index.json). [`VISUALIZATION_TEMPLATE_AUTHORING.md`](./VISUALIZATION_TEMPLATE_AUTHORING.md) is the maintainer authoring contract. Qualitative Structure is a Slide-local Executor method, not a catalog; only Layout and Deck own reusable Master/Layout, page types, slots, and placeholders.
+These Shape-first references apply to individual pages.
+
+| Family | Planning map | Registry | Generator keys | Static SVGs |
+|---|---|---|---:|---:|
+| Chart · value-driven geometry | [33 keys](./charts/chart-vocabulary.md) | [`charts_index.json`](./charts/charts_index.json) | 12 | 21 |
+| Table · row × column facts | [6 keys](./tables/table-vocabulary.md) | [`tables_index.json`](./tables/tables_index.json) | 3 | 3 |
+
+See [`VISUALIZATION_TEMPLATE_AUTHORING.md`](./VISUALIZATION_TEMPLATE_AUTHORING.md) for maintenance. Executor composes qualitative Structure on the slide. Only Layout and Deck own reusable Master/Layout, page types, slots and placeholders.
 
 ## Icon Library
 

@@ -1,9 +1,9 @@
 # -*- coding: utf-8 -*-
 # PPT Master Dependencies / PPT Master 依赖
 # =============================================
-# SUSTech release: r6.7.3-v0.4.0
-# Fusion basis: v6.7.3@622bf014 plus two post-tag commits through 523e5bd9.
-# Absorbed ancestry range: c40bca58..523e5bd9; retained SUSTech overlay.
+# SUSTech release: r8.0.0-v0.4.0
+# Fusion basis: v8.0.0@d643acb3 plus two post-tag commits through eb2f1209.
+# Absorbed ancestry range: 523e5bd9..eb2f1209; retained SUSTech overlay.
 #
 # Most tools use only the Python standard library. Below are optional dependencies.
 # 大部分工具仅使用 Python 标准库，以下为可选依赖。
@@ -111,9 +111,16 @@ curl_cffi>=0.7.0
 # AI image generation tool / AI 图片生成工具 (skills/ppt-master/scripts/image_gen.py)
 # ─────────────────────────────────────────────────────────────
 # Gemini backend / Gemini 后端 (IMAGE_BACKEND=gemini)
-google-genai>=1.0.0
+# Gemini ImageConfig.background requires Python 3.11+ and google-genai 3.8+.
+google-genai>=3.8.0; python_version >= "3.11"
+google-genai>=1.0.0; python_version < "3.11"
 # OpenAI-compatible backend uses requests from the web tooling section above.
 # OpenAI 兼容后端复用上方网页工具所需的 requests。
+
+# Optional for image-to-PPTX OCR; not installed by default.
+# 图片转 PPTX 时按需启用文字识别，默认不安装。
+# rapidocr>=3.0
+# onnxruntime
 
 # ─────────────────────────────────────────────────────────────
 # SVG Editor / SVG 编辑器 (skills/ppt-master/scripts/svg_editor/server.py)

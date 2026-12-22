@@ -23,7 +23,7 @@ page_count: 8
 
 SUSTech Academic Official (`sustech_academic_official`, category `scenario`) is a light, school-official academic template for 学术汇报、课程汇报、研究汇报、论文答辩、组会分享. Design tone: Official, academic, restrained, school-branded. Chinese is the default language. Use university identity rather than a generic defense-deck appearance.
 
-Reference: `ppt/materials/sustech_templates/SUSTech_Academic_Template.pptx`, slides 1, 2, 3, 5, 6, 8, 10, 12, 14, 16 reviewed.
+Reference: `SUSTech_Academic_Template.pptx`, slides 1, 2, 3, 5, 6, 8, 10, 12, 14, 16 reviewed.
 
 Canvas: 1280 × 720 px, 16:9, `viewBox="0 0 1280 720"`. Content-family shell: title x=92; top divider y=76; section-name baseline y=106; footer divider y=688; footer text baseline y=704. Top-right logo: x=1060, y=13, width=220, height=66. Flexible content zone: x=72, y=132, width=1136, height=534. Visual and text-safe zones both keep a fixed 20 px safety edge from shell edges and the footer divider.
 
@@ -41,9 +41,7 @@ Canvas: 1280 × 720 px, 16:9, `viewBox="0 0 1280 720"`. Content-family shell: ti
 | Soft Footer Ground | `#F8F7F5` | Cover lower/support field |
 | Border Gray | `#CECECE` | Dividers, borders, shell outlines |
 | Primary Text | `#1D1C1C` | Body text |
-| Secondary Text | `#585555` | Descriptions and labels |
-| Tertiary Text | `#9D9D9D` | Footer, helper text, captions |
-| Placeholder Text | `#A8A4A1` | Template-only copy |
+| Secondary Text | `#585555` | Descriptions, labels and light-background footers |
 
 ## III. Typography System
 
@@ -60,6 +58,7 @@ Primary stack: `"Microsoft YaHei", Arial, sans-serif`; title support: `Arial, sa
 | Section name | 26.7px / 20pt | Regular |
 | Body | 15–22px | Regular |
 | Annotation | 14–16px | Regular |
+| University footer | 14px | Regular |
 | Page number | 16px | Bold |
 | Chapter number | 176px | Bold |
 
@@ -91,6 +90,13 @@ Use weak framing and strong hierarchy. Default cards are white with gray borders
 
 Content pages require a page number. Embed any section numbering in `{{PAGE_TITLE}}`; `SECTION_NUM` and `SOURCE` are not active fields. Use the working area fully before adding gutters, retaining its 20 px safety edge. `03_content.svg` is an open composition shell, not a prescribed card count, image/text-slot count or equal split.
 
+### Using this deck in v8
+
+Install from the deck root (`templates/decks/sustech_academic_official`), not its inner `templates/` directory. The eight prototypes are choices, not a required page count or sequence. Keep the existing master, layout IDs and placeholder bounds. Replace all field values in the project's slide SVGs, never in the installed originals. Set the slide language to match the content (default `zh-CN`).
+
+- **Quick:** choose a prototype by filename for each slide. Number the output slides in presentation order; do not copy the repeated `02` and `03` prefixes as page numbers.
+- **Guided:** in the **project** design spec, list the active images used by the selected prototypes in §VIII (`Acquire Via: user`, `Status: Existing`). In §IX give each slide its exact mapping, e.g. ``- **Prototype**: `templates/03_content_formula_chart.svg` ``. Run `compile-lock` before verification. Do not use the legacy template `brief_lock.json` as the project lock.
+
 ## V. Page Roster
 
 | File | Design and supported fields |
@@ -107,6 +113,14 @@ Content pages require a page number. Embed any section numbering in `{{PAGE_TITL
 ## VI. Layout Modes (Recommended)
 
 Choose free composition for mixed summaries/conclusions/overviews; image-led asymmetry for figures/screenshots; evidence-led reasoning for formulas/charts/proof/benchmarks; process-led or process-plus-content for methods, systems and staged explanations. Match hierarchy to the message, avoid forced equal splits, and expand the main visual/reasoning area rather than leave empty text boxes. Content variants are composition references, not fixed execution specifications.
+
+Keep the school footer and background shapes on the layout. Put actual content in the existing `{{CONTENT_AREA}}` slot and add **slide-local** elements for the other panels. Never put instructions or sample text on a shared layout. If the content does not fit the panels, use the open `03_content.svg` instead.
+
+| Variant | `{{CONTENT_AREA}}` | Additional slide content (px) |
+|---|---|---|
+| Formula/chart | Interpretation at lower right | Evidence in the left panel (72, 156, 760 × 510); heading at (884, 198) and short labels centered at x=922/1031/1140, y=245. |
+| Process | Method or result at lower left | Four steps centered at x=195/459/723/1012, y=262; criterion and outcome at x=1032, y=486/622. |
+| Text/image | Commentary at lower left | Guide in the upper-left card; inset the figure in the right panel (452, 156, 756 × 510), above the caption strip at y=622–650. |
 
 ## VII. Spacing Specification
 

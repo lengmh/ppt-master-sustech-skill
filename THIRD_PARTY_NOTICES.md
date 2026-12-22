@@ -11,6 +11,12 @@
 - 上游模板与演示素材
 - 外部品牌标识、产品名称或服务标志
 
+## 地图数据
+
+`scripts/geo_data/ne_110m_land.json` 是由 [Natural Earth 1:110m 陆地数据](https://www.naturalearthdata.com/downloads/110m-physical-vectors/110m-land/)简化得到的底图，坐标精度为 0.1°。原始数据属于[公有领域](https://www.naturalearthdata.com/about/terms-of-use/)。Made with Natural Earth.
+
+这份底图不包含按需下载的行政边界。使用外部边界时，请核对所选数据集的来源、许可及署名要求，不要套用底图的许可。
+
 ## 使用前请注意
 
 在对外分发、商用、二次发布、客户交付或公开展示前，请自行核查相关第三方资源的原始许可证、使用范围、品牌规范和署名要求。

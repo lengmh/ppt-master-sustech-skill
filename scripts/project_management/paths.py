@@ -19,7 +19,7 @@ from pathlib import Path
 PACKAGE_DIR = Path(__file__).resolve().parent
 SCRIPTS_DIR = PACKAGE_DIR.parent
 SKILL_DIR = SCRIPTS_DIR.parent
-REPO_ROOT = SKILL_DIR.parent.parent
+REPO_ROOT = SKILL_DIR if (SKILL_DIR / "VERSION").is_file() else SKILL_DIR.parent.parent
 PROJECTS_ROOT = REPO_ROOT / "projects"
 SOURCE_TO_MD_DIR = SCRIPTS_DIR / "source_to_md"
 CHARTS_DIR = SKILL_DIR / "templates" / "charts"

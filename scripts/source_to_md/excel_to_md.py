@@ -28,6 +28,7 @@ if str(_SCRIPTS_DIR) not in sys.path:
 from console_encoding import configure_utf8_stdio  # noqa: E402
 from _batch import run_path_batch  # noqa: E402
 from _conversion_profile import write_conversion_profile_best_effort  # noqa: E402
+from _markdown_text import escape_markdown_text  # noqa: E402
 
 configure_utf8_stdio()
 
@@ -62,18 +63,38 @@ def _is_empty(value: Any) -> bool:
 
 
 def _markdown_escape(value: str) -> str:
-    value = value.replace("\\", "\\\\")
+    value = escape_markdown_text(value, block_prefix=True)
     value = value.replace("|", "\\|")
     value = value.replace("\r\n", "\n").replace("\r", "\n")
     return re.sub(r"\s*\n\s*", "<br>", value).strip()
 
 
+def _has_conditional_section(number_format: str) -> bool:
+    """Return True when the format declares an explicit [<>=] condition."""
+    unquoted = re.sub(r'"[^"]*"|\\.', "", number_format)
+    return bool(re.search(r"\[[<>=]", unquoted))
+
+
+def _number_section(value: int | float, number_format: str) -> str | None:
+    if number_format in {"General", "@"}:
+        return number_format
+    # Conditional formats reassign section meanings; leave them raw and warned.
+    if _has_conditional_section(number_format):
+        return None
+    sections = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', number_format)
+    if value < 0 and len(sections) > 1:
+        return _strip_display_tokens(sections[1]).removeprefix("-")
+    if value == 0 and len(sections) >= 3:
+        return _strip_display_tokens(sections[2])
+    return _strip_display_tokens(sections[0])
+
+
 def _format_number(value: int | float, number_format: str) -> str | None:
     """Add percentage/identifier meaning without rounding the stored value."""
-    sections = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', number_format)
-    section = sections[1] if value < 0 and len(sections) > 1 else sections[0]
-    section = _strip_display_tokens(section)
-    if re.fullmatch(r"[+\-()]?(?:0+|#,##0)(?:\.[0#]+)?%\)?", section):
+    section = _number_section(value, number_format)
+    if section is None:
+        return None
+    if re.fullmatch(r"[+\-()]?(?:[0#]+|#,##0)(?:\.[0#]+)?%\)?", section):
         # Match the plain-number path: Excel holds 15 significant digits, so
         # scale that value rather than the 17-digit binary repr.
         number = Decimal(f"{value:.15g}") * 100
@@ -99,11 +120,13 @@ def _strip_display_tokens(number_format: str) -> str:
     return cleaned.strip()
 
 
-def _format_needs_warning(number_format: str) -> bool:
+def _format_needs_warning(value: int | float, number_format: str) -> bool:
     """Identify unhandled semantic formats, excluding ordinary display styling."""
-    if number_format in {"General", "@"}:
+    cleaned = _number_section(value, number_format)
+    if cleaned is None:
+        return True
+    if cleaned in {"General", "@"}:
         return False
-    cleaned = _strip_display_tokens(number_format)
     return (not re.fullmatch(r"[0-9#?.,Ee+\-;/()@$€£¥￥\s]*", cleaned)
             or bool(re.search(r",\s*(?:;|$)", cleaned)))
 
@@ -410,7 +433,7 @@ def _convert_excel(
                 fmt = cell.number_format
                 formats.append(fmt)
                 if (_is_numeric_value(value) and anchor == (i, j)
-                        and _format_number(value, fmt) is None and _format_needs_warning(fmt)):
+                        and _format_number(value, fmt) is None and _format_needs_warning(value, fmt)):
                     unsupported_formats[fmt] = unsupported_formats.get(fmt, 0) + 1
             number_formats.append(formats)
 

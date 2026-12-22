@@ -33,6 +33,7 @@ from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable
 from urllib.parse import unquote, urlsplit, urlunsplit
+from urllib.request import url2pathname
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
@@ -56,6 +57,7 @@ from native_payloads import (
     serialize_native_payload_store,
 )
 from pptx_shapes import (
+    CONNECTOR_PRESET_TYPES,
     NATIVE_FALLBACK_SHA256_ATTR,
     svg_native_fallback_fingerprint,
     svg_preset_preview_fingerprint,
@@ -68,6 +70,13 @@ from svg_authoring_view import (
     semantic_subtree_sha256,
 )
 from svg_finalize.flatten_tspan import flatten_text_with_tspans
+from svg_to_pptx.drawingml.context import ConvertContext
+from svg_to_pptx.drawingml.utils import (
+    is_stroked_zero_axis_shape,
+    parse_transform_matrix,
+    svg_hidden_reason,
+    transform_point,
+)
 from svg_to_pptx.pptx_package.template_structure import (
     SOURCE_THEMES_FILENAME,
     SOURCE_THEMES_SCHEMA,
@@ -87,6 +96,7 @@ from pptx_workspace import (
     conversion_report_path,
     native_structure_path,
 )
+from register_template import KIND_CONFIG, get_library_paths
 
 configure_utf8_stdio()
 
@@ -1151,19 +1161,38 @@ def _validate_graph_roster(
     return expected_files
 
 
+def _is_windows_drive_path(value: str) -> bool:
+    return (
+        len(value) >= 3
+        and value[0].isascii()
+        and value[0].isalpha()
+        and value[1] == ":"
+        and value[2] in ("/", "\\")
+        and not value.startswith("://", 1)
+    )
+
+
 def _absolutize_local_hrefs(root: ET.Element, base_dir: Path) -> None:
     for element in root.iter():
+        if _local_name(element.tag) == "a":
+            continue
         for attribute in ("href", f"{{{XLINK_NS}}}href"):
             value = element.get(attribute)
-            if not value or value.startswith("#"):
+            if not value or value.startswith("#") or _is_windows_drive_path(value):
                 continue
             parsed = urlsplit(value)
             if parsed.scheme or parsed.netloc or not parsed.path:
                 continue
-            absolute = (base_dir / unquote(parsed.path)).resolve().as_posix()
+            uri_parts = urlsplit((base_dir / unquote(parsed.path)).resolve().as_uri())
             element.set(
                 attribute,
-                urlunsplit(("", "", absolute, parsed.query, parsed.fragment)),
+                urlunsplit((
+                    uri_parts.scheme,
+                    uri_parts.netloc,
+                    uri_parts.path,
+                    parsed.query,
+                    parsed.fragment,
+                )),
             )
 
 
@@ -1455,7 +1484,7 @@ def _paint_value(element: ET.Element, name: str) -> str | None:
     return _parse_style(element.get("style")).get(name)
 
 
-def _visible_leaf(element: ET.Element) -> bool:
+def _visible_leaf(element: ET.Element, *, check_dimensions: bool = True) -> bool:
     if _hidden(element):
         return False
     tag = _local_name(element.tag)
@@ -1463,8 +1492,8 @@ def _visible_leaf(element: ET.Element) -> bool:
         return False
     if tag in {"g", "svg", "a"}:
         return any(_visible_leaf(child) for child in element)
-    if tag in {"rect", "image", "foreignObject"}:
-        for dimension in ("width", "height"):
+    if tag in {"rect", "image", "foreignObject"} and (check_dimensions or tag != "rect"):
+        for dimension in ("width", "height") if check_dimensions else ():
             raw = element.get(dimension)
             if raw is not None:
                 try:
@@ -1476,7 +1505,7 @@ def _visible_leaf(element: ET.Element) -> bool:
     if tag in {"line", "polyline"}:
         stroke = _paint_value(element, "stroke")
         return stroke not in {None, "none", "transparent"}
-    if tag in {"path", "polygon", "circle", "ellipse"}:
+    if tag in {"rect", "path", "polygon", "circle", "ellipse"}:
         fill = _paint_value(element, "fill")
         stroke = _paint_value(element, "stroke")
         return not (
@@ -1562,7 +1591,10 @@ def _flatten_fixed_group(group: ET.Element, *, context: str) -> list[ET.Element]
             atoms.append(item)
     if len(atoms) == 1:
         atom = atoms[0]
-        for name in ("data-pptx-frame", "data-pptx-object", "data-pptx-prst"):
+        for name in (
+            "data-pptx-frame", "data-pptx-object", "data-pptx-prst",
+            "data-pptx-geometry-kind",
+        ):
             if group.get(name) is not None and atom.get(name) is None:
                 atom.set(name, group.get(name, ""))
     return atoms
@@ -1588,6 +1620,7 @@ def _fixed_atoms(
     scope: str,
     key: str,
     placeholder_source_refs: set[str] | None = None,
+    warnings: list[str] | None = None,
 ) -> list[ET.Element]:
     atoms: list[ET.Element] = []
     serial = 0
@@ -1599,6 +1632,13 @@ def _fixed_atoms(
             or child.get("data-ph-type") is not None
             or child.get(SOURCE_REF_ATTRIBUTE) in placeholder_source_refs
         ):
+            continue
+        if _invisible_degenerate_source(child):
+            if warnings is not None:
+                warnings.append(
+                    f"{scope.title()} {key} element {child.get('id') or '<' + tag + '>'!r}: "
+                    "omitted invisible content without a positive source frame"
+                )
             continue
         if not _visible_leaf(child):
             continue
@@ -1640,6 +1680,128 @@ def _frame(element: ET.Element | None) -> tuple[float, float, float, float] | No
     if not all(math.isfinite(item) for item in values) or values[2] <= 0 or values[3] <= 0:
         return None
     return values
+
+
+def _invisible_degenerate_source(element: ET.Element) -> bool:
+    """Omit only unbounded source content whose paint is known to be invisible."""
+    if _frame(element) is not None:
+        return False
+    preview = copy.deepcopy(element)
+    # Resolve local style precedence before propagating inherited paint on this
+    # disposable view. Source attributes and geometry remain unchanged.
+    for node in preview.iter():
+        node.attrib.update(_parse_style(node.get("style")))
+        node.attrib.pop("style", None)
+    if _hidden(preview) and _paint_value(preview, "visibility") not in {"hidden", "collapse"}:
+        return True
+    for parent in preview.iter():
+        for child in parent:
+            _merge_group_inheritance(parent, child)
+    parents = {id(child): parent for parent in preview.iter() for child in parent}
+    for leaf in preview.iter():
+        if _local_name(leaf.tag) in _NON_VISUAL_TAGS | {"g", "svg", "a"}:
+            continue
+        if svg_hidden_reason(leaf, parents):
+            continue
+        ancestor = parents.get(id(leaf))
+        while ancestor is not None and _local_name(ancestor.tag) not in _NON_VISUAL_TAGS:
+            ancestor = parents.get(id(ancestor))
+        if ancestor is not None:
+            continue
+        # Dimensions do not prove a source image or stroked shape is empty.
+        # Keep uncertain content for the existing geometry validation.
+        if _visible_leaf(leaf, check_dimensions=False):
+            return False
+    return True
+
+
+def _source_bounds(
+    element: ET.Element,
+    stroke_width: float = 1.0,
+) -> tuple[float, float, float, float] | None:
+    """Bound a known source frame or native group's children without editing it."""
+    raw = (element.get("data-pptx-frame") or "").replace(",", " ").split()
+    if len(raw) != 4:
+        return None
+    try:
+        x, y, width, height = (float(value) for value in raw)
+    except ValueError:
+        return None
+    if (
+        not all(math.isfinite(value) for value in (x, y, width, height))
+        or width < 0 or height < 0
+        or (width == 0 and height == 0)
+    ):
+        return None
+
+    # Only the validation zone is padded; native frames and geometry stay exact.
+    for child in element.iter():
+        raw_stroke = _paint_value(child, "stroke-width")
+        if raw_stroke is not None:
+            try:
+                value = float(raw_stroke)
+            except ValueError:
+                continue
+            if math.isfinite(value):
+                stroke_width = max(stroke_width, value)
+    if width == 0:
+        x -= stroke_width / 2
+        width = stroke_width
+    if height == 0:
+        y -= stroke_width / 2
+        height = stroke_width
+    if element.get("data-pptx-object") == "group":
+        child_bounds = [
+            _source_bounds(child, stroke_width)
+            for child in element if _visible_leaf(child)
+        ]
+        if not child_bounds or any(bounds is None for bounds in child_bounds):
+            return None
+        x = min(bounds[0] for bounds in child_bounds)
+        y = min(bounds[1] for bounds in child_bounds)
+        width = max(bounds[0] + bounds[2] for bounds in child_bounds) - x
+        height = max(bounds[1] + bounds[3] for bounds in child_bounds) - y
+    matrix = parse_transform_matrix(element.get("transform", ""))
+    corners = [
+        transform_point(matrix, px, py)
+        for px in (x, x + width)
+        for py in (y, y + height)
+    ]
+    left = min(point[0] for point in corners)
+    top = min(point[1] for point in corners)
+    return (
+        left, top,
+        max(point[0] for point in corners) - left,
+        max(point[1] for point in corners) - top,
+    )
+
+
+def _root_group_bounds(
+    element: ET.Element,
+    canvas_width: float,
+    canvas_height: float,
+    ctx: ConvertContext | None = None,
+) -> tuple[float, float, float, float] | None:
+    bounds = _frame(element)
+    if bounds is not None:
+        return bounds
+    if (
+        element.get("data-pptx-object") not in {"connector", "group"}
+        and element.get("data-pptx-prst") not in CONNECTOR_PRESET_TYPES
+        and not is_stroked_zero_axis_shape(element, ctx)
+    ):
+        return None
+    bounds = _source_bounds(element)
+    if bounds is None:
+        return None
+    # The page clips edge strokes; bounds describe their on-canvas module zone.
+    x, y, width, height = bounds
+    left, top = max(0.0, x), max(0.0, y)
+    right = min(canvas_width, x + width)
+    bottom = min(canvas_height, y + height)
+    if right <= left or bottom <= top:
+        return None
+    return left, top, right - left, bottom - top
 
 
 def _element_by_ref(root: ET.Element, source_ref: str) -> ET.Element | None:
@@ -1799,7 +1961,10 @@ def _slot_plans(
             raw.get("shapeId"),
             context=f"layout {layout.get('key')} placeholder shapeId",
         )
-        bounds = _frame(_element_by_ref(layout_root, f"layout:{shape_id}"))
+        bounds = (
+            _frame(_element_by_ref(layout_root, f"layout:{shape_id}"))
+            or _native_geometry(raw)
+        )
         if bounds is None:
             for slide in source_slides:
                 matching = next(
@@ -1834,7 +1999,6 @@ def _slot_plans(
                 bounds = _frame(
                     _placeholder_guide_by_semantic(master_root, _semantic_role(raw))
                 )
-        bounds = bounds or _native_geometry(raw)
         if bounds is None:
             raise MirrorMaterializationError(
                 f"Layout {layout.get('key')!r} placeholder {shape_id!r} has no "
@@ -1904,7 +2068,7 @@ def _copy_text_carrier(source: ET.Element | None) -> ET.Element | None:
     if source_frame is not None:
         carrier.set(
             "data-pptx-frame",
-            " ".join(format_coordinate(value) for value in source_frame),
+            _format_source_frame(source_frame),
         )
     carrier.set("data-pptx-carrier", "true")
     return carrier
@@ -2159,6 +2323,9 @@ def _blank_text_carrier(
     carrier = _copy_text_carrier(layout_guide)
     if carrier is None:
         carrier = _copy_text_carrier(master_guide)
+        if carrier is not None:
+            # The Master supplies typography here; the resolved slot owns its frame.
+            carrier.attrib.pop("data-pptx-frame", None)
     if carrier is None:
         x, y, _width, height = plan.bounds
         carrier = ET.Element(
@@ -2174,24 +2341,24 @@ def _blank_text_carrier(
     carrier.text = None
     for child in list(carrier):
         carrier.remove(child)
-    if carrier.get("data-pptx-frame") is None:
+    if _frame(carrier) is None:
         carrier.set(
             "data-pptx-frame",
-            " ".join(format_coordinate(value) for value in plan.bounds),
+            _format_source_frame(plan.bounds),
         )
     carrier.set("data-pptx-carrier", "true")
     return carrier
 
 
 def _blank_image_carrier(plan: SlotPlan) -> ET.Element:
-    x, y, width, height = plan.bounds
+    x, y, width, height = _format_source_frame(plan.bounds).split()
     return ET.Element(
         f"{{{SVG_NS}}}image",
         {
-            "x": format_coordinate(x),
-            "y": format_coordinate(y),
-            "width": format_coordinate(width),
-            "height": format_coordinate(height),
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
             "href": TRANSPARENT_PIXEL_DATA_URI,
             "preserveAspectRatio": "none",
             "data-pptx-carrier": "true",
@@ -2201,6 +2368,15 @@ def _blank_image_carrier(plan: SlotPlan) -> ET.Element:
 
 def _format_number(value: float) -> str:
     return f"{value:.8f}".rstrip("0").rstrip(".") or "0"
+
+
+def _format_source_frame(values: tuple[float, float, float, float]) -> str:
+    """Keep a positive source extent when page-coordinate rounding would erase it."""
+    compacted = [format_coordinate(value) for value in values]
+    for axis in (2, 3):
+        if values[axis] > 0 and compacted[axis] == "0":
+            compacted[axis] = _format_number(values[axis])
+    return " ".join(compacted)
 
 
 def _optional_float(value: str | None) -> float | None:
@@ -2225,9 +2401,7 @@ def _slot_wrapper(
         {
             "id": plan.slot_id,
             "data-pptx-placeholder": plan.semantic_role,
-            "data-pptx-bounds": " ".join(
-                format_coordinate(item) for item in plan.bounds
-            ),
+            "data-pptx-bounds": _format_source_frame(plan.bounds),
         },
     )
     if plan.idx is not None:
@@ -2399,6 +2573,7 @@ def _compose_template(
     slide: dict[str, Any] | None,
     slide_root: ET.Element | None,
     slot_plans: list[SlotPlan],
+    warnings: list[str] | None = None,
 ) -> ET.Element:
     width = float(native["slideSize"]["width_px"])
     height = float(native["slideSize"]["height_px"])
@@ -2450,8 +2625,14 @@ def _compose_template(
         root.append(defs)
     for style in styles:
         root.append(style)
+    geometry_context = ConvertContext(defs={
+        element.get("id"): element for element in root.iter() if element.get("id")
+    })
 
-    master_atoms = _fixed_atoms(master_root, scope="master", key=str(master["key"]))
+    omission_warnings: list[str] = []
+    master_atoms = _fixed_atoms(
+        master_root, scope="master", key=str(master["key"]), warnings=omission_warnings,
+    )
     layout_placeholder_refs = {
         f"layout:{item['shapeId']}"
         for item in layout.get("placeholders", [])
@@ -2462,6 +2643,7 @@ def _compose_template(
         scope="layout",
         key=str(layout["key"]),
         placeholder_source_refs=layout_placeholder_refs,
+        warnings=omission_warnings,
     )
     master_backgrounds = [
         atom for atom in master_atoms if _is_full_canvas_rect(atom, width, height)
@@ -2488,6 +2670,13 @@ def _compose_template(
                 continue
             item = copy.deepcopy(child)
             _merge_group_inheritance(slide_root, item)
+            if _invisible_degenerate_source(item):
+                element_id = item.get("id") or f"slide-{slide['index']}-node-{index + 1}"
+                omission_warnings.append(
+                    f"element {element_id!r}: "
+                    "omitted invisible content without a positive source frame"
+                )
+                continue
             if _is_full_canvas_rect(item, width, height):
                 item.set("id", item.get("id") or f"slide-{slide['index']}-background")
                 item.set("data-pptx-layer", "slide")
@@ -2502,8 +2691,12 @@ def _compose_template(
                     if len(atoms) == 1:
                         atoms[0].set("id", item.get("id"))
                         item = atoms[0]
-                if _local_name(item.tag) == "g" and _visible_leaf(item):
-                    bounds = _frame(item)
+                if _local_name(item.tag) == "g" and (
+                    _frame(item) is not None
+                    or _visible_leaf(item)
+                    or is_stroked_zero_axis_shape(item, geometry_context)
+                ):
+                    bounds = _root_group_bounds(item, width, height, geometry_context)
                     if bounds is None:
                         raise MirrorMaterializationError(
                             f"Slide {slide['index']} root group "
@@ -2511,7 +2704,7 @@ def _compose_template(
                         )
                     item.set(
                         "data-pptx-bounds",
-                        " ".join(format_coordinate(value) for value in bounds),
+                        _format_source_frame(bounds),
                     )
                 slide_content.append(item)
         if len(slide_backgrounds) > 1:
@@ -2578,6 +2771,9 @@ def _compose_template(
         _strip_source_refs(element)
         root.append(element)
     _strip_source_refs(root)
+    if warnings is not None:
+        context = f"Slide {slide['index']}" if slide else f"Layout {layout['key']}"
+        warnings.extend(f"{context}: {warning}" for warning in omission_warnings)
     return root
 
 
@@ -2657,9 +2853,26 @@ def _sanitize_connector_references(root: ET.Element) -> int:
 def _local_asset_path(value: str, base_dir: Path) -> Path | None:
     if not value or value.startswith("#"):
         return None
+    if _is_windows_drive_path(value):
+        if os.name != "nt":
+            raise MirrorMaterializationError(
+                f"Windows drive path cannot be resolved on this platform: {value}"
+            )
+        raw_path = value.split("#", 1)[0].split("?", 1)[0]
+        decoded = unquote(raw_path)
+        if decoded != raw_path and Path(raw_path).is_file():
+            return Path(raw_path).resolve()
+        return Path(decoded).resolve()
     parsed = urlsplit(value)
     if parsed.scheme == "file":
-        return Path(unquote(parsed.path)).resolve()
+        netloc = parsed.netloc
+        if netloc and netloc.lower() != "localhost":
+            if os.name == "nt":
+                return Path(url2pathname(f"//{netloc}{parsed.path}")).resolve()
+            raise MirrorMaterializationError(
+                f"Unsupported non-local file URI: {value}"
+            )
+        return Path(url2pathname(parsed.path)).resolve()
     if parsed.scheme or parsed.netloc or not parsed.path:
         return None
     path = Path(unquote(parsed.path))
@@ -2692,6 +2905,8 @@ def _rewrite_packaged_assets(
     asset_sources: dict[Path, Path],
 ) -> None:
     for element in root.iter():
+        if _local_name(element.tag) == "a":
+            continue
         for attribute in ("href", f"{{{XLINK_NS}}}href"):
             value = element.get(attribute)
             if value is None:
@@ -2735,11 +2950,20 @@ def _rewrite_packaged_assets(
             asset_sources[relative_target] = source
             target = template_workspace / relative_target
             relative_href = os.path.relpath(target, final_svg_path.parent).replace(os.sep, "/")
-            parsed = urlsplit(value)
-            element.set(
-                attribute,
-                urlunsplit(("", "", relative_href, parsed.query, parsed.fragment)),
+            encoded_href = (
+                relative_href
+                .replace("%", "%25")
+                .replace("#", "%23")
+                .replace("?", "%3F")
             )
+            if _local_name(element.tag) == "image":
+                element.set(attribute, encoded_href)
+            else:
+                parsed = urlsplit(value)
+                element.set(
+                    attribute,
+                    urlunsplit(("", "", encoded_href, parsed.query, parsed.fragment)),
+                )
 
 
 def _materialize_icon(
@@ -3119,6 +3343,7 @@ def materialize_mirror_template(
         )
 
     materialized_roots: list[tuple[Path, ET.Element]] = []
+    warnings: list[str] = []
     for slide in slides:
         index = int(slide["index"])
         layout = layouts[str(slide["layoutKey"])]
@@ -3133,6 +3358,7 @@ def materialize_mirror_template(
             slide=slide,
             slide_root=prepared_slides[index],
             slot_plans=plans_by_layout[str(layout["key"])],
+            warnings=warnings,
         )
         materialized_roots.append((filename, root))
 
@@ -3248,8 +3474,10 @@ def materialize_mirror_template(
     library_root = Path(__file__).resolve().parent.parent / "templates"
     resolved_workspace = template_workspace.resolve()
     library_scope = any(
-        (library_root / directory).resolve() in resolved_workspace.parents
-        for directory in ("brands", "styles", "layouts", "decks")
+        get_library_paths(library_kind, scope, templates_dir=library_root)[0].resolve()
+        in resolved_workspace.parents
+        for library_kind in KIND_CONFIG
+        for scope in ("builtin", "local")
     )
     spec_name = "design_spec.md" if library_scope else f"design_spec.{kind}.TODO.md"
     files.append(MaterializedFile(
@@ -3342,6 +3570,7 @@ def materialize_mirror_template(
 
     return {
         "schema": "ppt-master.mirror-materialization-report.v2",
+        "warnings": warnings,
         "import_workspace": str(import_workspace),
         "template_workspace": str(template_workspace),
         "source_slide_indexes": [int(item["index"]) for item in slides],

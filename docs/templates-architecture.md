@@ -55,8 +55,11 @@ with that roster without contributing pages.
 
 ## 3. Discovery indexes
 
-Library discovery uses exactly four indexes; directory scanning and bare-name
-matching are not discovery mechanisms.
+Each library has one index per kind. The table links to the built-in indexes.
+Personal workspaces and indexes live under `templates/local/<kind_dir>/` and
+are excluded from Git and release packages. `register_template.py` targets
+the personal library by default; use `--builtin` only to maintain built-ins.
+Discovery uses the indexes, not directory scanning or bare-name matching.
 
 | Kind | Index | Selector fields |
 |---|---|---|
@@ -79,10 +82,17 @@ selection rather than a request for heuristic matching. A generic style label,
 brand name in prose, or visual description never activates a workspace by
 itself.
 
-Default Generate installs the selected kinds as qualified Design Specs before
-Stage 2. Quick consumes supplied exact roots directly. The installed specs
+Quick Mode (default) installs supplied exact roots directly. Guided Mode
+installs the kinds selected in Stage 1 before Stage 2. The installed specs
 remain separate contracts; they are not collapsed into a synthetic
 single-source `design_spec.md`.
+
+Only explicitly specified dimensions are locked. Omit optional sections
+that the template leaves unrestricted. For the [SUSTech academic deck](../templates/decks/sustech_academic_official/templates/design_spec.md),
+pass the deck root with its sibling `images/` and `templates/` directories.
+The eight prototypes are reusable layouts, not a required slide sequence.
+In Guided Mode, identify each prototype by filename and register the fixed
+images used by those slides before compiling the project lock.
 
 | Decision | Resolution rule |
 |---|---|

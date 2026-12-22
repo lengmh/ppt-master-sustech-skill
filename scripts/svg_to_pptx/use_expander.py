@@ -113,26 +113,27 @@ def _numeric_length(
     return value
 
 
-def _parse_viewbox(symbol: ET.Element) -> tuple[float, float, float, float]:
-    """Parse a positive four-number symbol viewBox."""
-    raw = symbol.get('viewBox', '')
+def parse_use_viewbox(source: ET.Element) -> tuple[float, float, float, float]:
+    """Parse the viewBox of a referenced symbol or project-local SVG."""
+    label = f'<{_local_tag(source)}>'
+    raw = source.get('viewBox', '')
     parts = [part for part in _VIEWBOX_SPLIT_RE.split(raw.strip()) if part]
     if len(parts) != 4:
         raise UseExpansionError(
-            '<symbol> referenced by <use> must define a four-number viewBox'
+            f'{label} referenced by <use> must define a four-number viewBox'
         )
     try:
         values = tuple(float(part) for part in parts)
     except ValueError as exc:
         raise UseExpansionError(
-            f'<symbol> viewBox contains a non-numeric value: {raw!r}'
+            f'{label} viewBox contains a non-numeric value: {raw!r}'
         ) from exc
     if not all(math.isfinite(value) for value in values):
-        raise UseExpansionError(f'<symbol> viewBox must be finite, got {raw!r}')
+        raise UseExpansionError(f'{label} viewBox must be finite, got {raw!r}')
     min_x, min_y, width, height = values
     if width <= 0 or height <= 0:
         raise UseExpansionError(
-            f'<symbol> viewBox width/height must be positive, got {raw!r}'
+            f'{label} viewBox width/height must be positive, got {raw!r}'
         )
     return min_x, min_y, width, height
 
@@ -145,7 +146,7 @@ def _symbol_viewport_transform(symbol: ET.Element, use_elem: ET.Element) -> str:
                 f'<symbol> {attr} is not supported by local <use> expansion'
             )
 
-    min_x, min_y, view_width, view_height = _parse_viewbox(symbol)
+    min_x, min_y, view_width, view_height = parse_use_viewbox(symbol)
     width = _numeric_length(use_elem, 'width')
     height = _numeric_length(use_elem, 'height')
     if width is None or height is None or width <= 0 or height <= 0:
@@ -488,6 +489,7 @@ def _build_replacement_g(
     use_elem: ET.Element,
     icons_dir: Path,
     embed_icons_mod,
+    used_ids: set[str],
 ) -> ET.Element:
     """Resolve a single ``<use data-icon="...">`` into an expanded ``<g>``.
 
@@ -495,8 +497,7 @@ def _build_replacement_g(
     """
     ET.register_namespace('', SVG_NS)
     ET.register_namespace('xlink', XLINK_NS)
-    use_str = ET.tostring(use_elem, encoding='unicode')
-    attrs = embed_icons_mod.parse_use_element(use_str)
+    attrs = embed_icons_mod.parse_use_element(use_elem)
     if 'icon' not in attrs:
         raise UseExpansionError('Icon placeholder has no data-icon identifier')
 
@@ -511,25 +512,23 @@ def _build_replacement_g(
             f'Project-local icon is not prepared: {attrs["icon"]}'
         )
 
-    color = attrs.get('fill', '#000000')
     elements, style, base_size = embed_icons_mod.extract_paths_from_icon(
-        icon_path, color,
+        icon_path, use_element=use_elem,
     )
     if not elements:
         raise UseExpansionError(
             f'Project-local icon has no renderable geometry: {attrs["icon"]}'
         )
 
-    g_xml = embed_icons_mod.generate_icon_group(attrs, elements, style, base_size)
-
     # Wrap with a namespaced root so the parsed subtree carries the SVG
     # namespace through to every primitive (path/circle/...).
-    wrapped = f'<svg xmlns="{SVG_NS}">{g_xml}</svg>'
     try:
+        g_xml = embed_icons_mod.generate_icon_group(attrs, elements, style, base_size, used_ids=used_ids)
+        wrapped = f'<svg xmlns="{SVG_NS}">{g_xml}</svg>'
         parsed_root = ET.fromstring(wrapped)
-    except ET.ParseError as exc:
+    except (ET.ParseError, ValueError) as exc:
         raise UseExpansionError(
-            f'Expanded icon is invalid SVG: {attrs["icon"]}'
+            f'Expanded icon is invalid SVG: {attrs["icon"]}; repair the project-local icon XML and retry'
         ) from exc
 
     for child in parsed_root:
@@ -561,22 +560,19 @@ def expand_use_data_icons(
         for child in parent:
             parent_of[child] = parent
 
-    targets: list[ET.Element] = []
-    for elem in root.iter():
-        local = elem.tag.split('}')[-1] if '}' in elem.tag else elem.tag
-        if local == 'use' and elem.get('data-icon') is not None:
-            targets.append(elem)
+    targets = embed_icons_mod.icon_placeholders(root)
     if targets and not icons_dir.is_dir():
         raise UseExpansionError(
             f'Project-local icon directory is missing: {icons_dir}'
         )
 
     expanded = 0
+    used_ids = embed_icons_mod.collect_svg_ids(root)
     for use_elem in targets:
         parent = parent_of.get(use_elem)
         if parent is None:
             continue
-        replacement = _build_replacement_g(use_elem, icons_dir, embed_icons_mod)
+        replacement = _build_replacement_g(use_elem, icons_dir, embed_icons_mod, used_ids)
         idx = list(parent).index(use_elem)
         parent.remove(use_elem)
         parent.insert(idx, replacement)

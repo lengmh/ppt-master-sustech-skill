@@ -204,6 +204,7 @@ class TestLayoutQualityCliReport(unittest.TestCase):
 
         self.assertEqual(completed.returncode, 0, completed.stderr + completed.stdout)
         self.assertIn("PPT Master SVG Quality Check Report", output.read_text(encoding="utf-8"))
+        self.assertIn("card_collision", output.read_text(encoding="utf-8"))
 
     def test_cli_suggests_optional_probe_for_ambiguous_layout_warning(self):
         completed = self._run_checker(str(FIXTURE_DIR / "text_overflow_card.svg"))

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 import sys
+import tarfile
 from pathlib import Path
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -117,31 +118,33 @@ def test_release_metadata_describes_legacy_brief_lock_compatibility() -> None:
     assert "SUSTech template audit" not in notes
 
 
-def test_release_metadata_tracks_v673_fixed_cutoff() -> None:
+def test_release_metadata_tracks_v800_fixed_cutoff() -> None:
     metadata = json.loads(
         (REPO_ROOT / "RELEASE_META.json").read_text(encoding="utf-8")
     )
     upstream = metadata["upstream"]
 
     assert metadata["schema_version"] == 1
-    assert metadata["release_version"] == "r6.7.3-v0.4.0"
+    assert metadata["release_version"] == "r8.0.0-v0.4.0"
     assert (REPO_ROOT / "VERSION").read_text(encoding="utf-8").strip() == metadata["release_version"]
     assert metadata["local"]["version"] == "0.4.0"
     assert upstream == {
         "repo": "hugohe3/ppt-master",
-        "version": "6.7.3",
-        "tag": "v6.7.3",
-        "commit": "622bf0148bca4f697b0184322c7e2aa2a04520a2",
+        "version": "8.0.0",
+        "tag": "v8.0.0",
+        "commit": "d643acb3e500deafd46ad53f05a6b540fc96c725",
         "baseline_kind": "tag",
         "tracked_ref": "refs/heads/main",
-        "tracked_commit": "523e5bd972f94c3cac8742fec0d54d43824a17bb",
-        "tracked_range": "v6.7.3..523e5bd972f94c3cac8742fec0d54d43824a17bb",
-        "absorbed_from_commit": "c40bca58e168fcef2facdc7612cc352d1233679b",
+        "tracked_commit": "eb2f120958e35c3c72c7eaea6c95473947c05463",
+        "tracked_range": "v8.0.0..eb2f120958e35c3c72c7eaea6c95473947c05463",
+        "absorbed_from_commit": "523e5bd972f94c3cac8742fec0d54d43824a17bb",
         "absorbed_range": (
-            "c40bca58e168fcef2facdc7612cc352d1233679b"
-            "..523e5bd972f94c3cac8742fec0d54d43824a17bb"
+            "523e5bd972f94c3cac8742fec0d54d43824a17bb"
+            "..eb2f120958e35c3c72c7eaea6c95473947c05463"
         ),
     }
+    for field in ("requirements_basis", "env_example_basis"):
+        assert upstream["tracked_commit"] in metadata["support_files"][field]
 
 
 def test_package_filter_excludes_unreleased_normalizer_review_flow() -> None:
@@ -159,6 +162,39 @@ def test_package_filter_excludes_unreleased_normalizer_review_flow() -> None:
         str(editor_static_dir),
         ["app.js", "normalization_review.js"],
     )
+
+
+def test_personal_template_library_is_not_distributed() -> None:
+    assert "templates/local/" in FORBIDDEN_RELEASE_PATHS
+    assert ignore_copytree_entries(
+        str(REPO_ROOT / "templates"), ["local", "brands", "decks"]
+    ) == {"local"}
+
+
+def test_v8_replaces_legacy_galleries_and_generated_visuals() -> None:
+    assert ignore_copytree_entries(
+        str(REPO_ROOT / "references"),
+        ["ai-image-comparison", "image-palettes", "image-renderings", "image-type-templates"],
+    ) == {"ai-image-comparison", "image-palettes"}
+    for directory, retired, kept in (
+        ("charts", ["area_chart.svg", "word_cloud.svg"], "basic_table.svg"),
+        ("tables", ["comparison_matrix.svg", "record_table.svg"], "tables_index.json"),
+    ):
+        assert ignore_copytree_entries(
+            str(REPO_ROOT / "templates" / directory), [*retired, kept],
+        ) == set(retired)
+
+    for required in (
+        "scripts/confirm_ui/static/catalogs.json",
+        "scripts/confirm_ui/static/rendering_previews/",
+        "scripts/data_visual_svg.py",
+        "scripts/diagram_fragment_svg.py",
+        "scripts/geo_data/ne_110m_land.json",
+        "templates/decks/sustech_academic_official/templates/03_content_process.svg",
+    ):
+        entries = [_zip_entry(path) for path in REQUIRED_RELEASE_PATHS if path != required]
+        with pytest.raises(RuntimeError, match="Missing required entries"):
+            package_release.verify_release_names(entries, PACKAGE_ROOT)
 
 
 def test_staged_release_tree_excludes_unreleased_normalizer_review_flow(
@@ -191,6 +227,65 @@ def test_verify_release_zip_accepts_required_inventory(tmp_path: Path) -> None:
     _write_zip(archive, [_zip_entry(path) for path in REQUIRED_RELEASE_PATHS])
 
     verify_release_zip(archive, PACKAGE_ROOT)
+
+
+def test_release_filters_private_files_at_staging_and_archive_time(
+    tmp_path: Path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source"
+    stage = tmp_path / "stage"
+    root = stage / PACKAGE_ROOT
+    monkeypatch.setattr(package_release, "SKILL_DIR", source)
+    monkeypatch.setattr(package_release, "LOCAL_RELEASE_ITEMS", ("scripts",))
+    private = (".private/notes.md", ".codex/config", ".env.local", "TASK_PLAN.md")
+    for name in (*private, "tool.py", "LICENSE"):
+        path = source / "scripts" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("fixture", encoding="utf-8")
+    stage_local_release_tree(root)
+    assert not any((root / "scripts" / name).exists() for name in private)
+
+    (root / ".env.example").write_text("example", encoding="utf-8")
+    (root / "scripts" / ".env").write_text("late fixture", encoding="utf-8")
+    (root / "scripts" / "tool.py").chmod(0o700)
+    (root / "scripts" / "LICENSE").chmod(0o600)
+    expected = {
+        _zip_entry(name) for name in (".env.example", "scripts/tool.py", "scripts/LICENSE")
+    }
+    package_release.build_zip(stage, tmp_path / "out.zip")
+    package_release.build_tar(stage, tmp_path / "out.tar.gz")
+    with ZipFile(tmp_path / "out.zip") as archive:
+        assert set(archive.namelist()) == expected
+    with tarfile.open(tmp_path / "out.tar.gz") as archive:
+        assert set(archive.getnames()) == expected
+        for member in archive:
+            assert (member.uid, member.gid, member.uname, member.gname) == (0, 0, "", "")
+            assert member.mode in (0o644, 0o755)
+            if sys.platform != "win32":
+                assert member.mode == (0o755 if member.name.endswith("tool.py") else 0o644)
+
+
+def test_release_rejects_linked_inputs(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(package_release, "SKILL_DIR", tmp_path)
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    target = tmp_path / "private.txt"
+    target.write_text("fixture", encoding="utf-8")
+    try:
+        (scripts / "public.txt").symlink_to(target)
+    except OSError as exc:
+        pytest.skip(f"Cannot create a test symlink: {exc}")
+    with pytest.raises(RuntimeError, match="Linked release inputs"):
+        package_release.copy_local_item(scripts, tmp_path / "stage")
+
+
+def test_release_verifier_rejects_nested_private_files(tmp_path: Path) -> None:
+    archive = tmp_path / "release.zip"
+    entries = [_zip_entry(path) for path in REQUIRED_RELEASE_PATHS]
+    _write_zip(archive, [*entries, _zip_entry("assets/.private/notes.md")])
+    with pytest.raises(RuntimeError, match="Forbidden entries present"):
+        verify_release_zip(archive, PACKAGE_ROOT)
 
 
 def test_package_release_rejects_a_nonstandard_package_root(tmp_path: Path) -> None:

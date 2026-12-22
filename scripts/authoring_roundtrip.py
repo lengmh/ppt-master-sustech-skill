@@ -27,6 +27,7 @@ import re
 import sys
 import tempfile
 from collections import Counter
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -40,12 +41,13 @@ from extract_svg_assets import (
     extract_file,
 )
 from hyperlink_contract import ADOPTED_SOURCE_LINK_ATTR, SHAPE_HYPERLINK_ATTR, SOURCE_HREF_ATTR
+from pptx_shapes import svg_text_fingerprint
+from pptx_to_svg.emu_units import NS
 from pptx_workspace import (
     AUTHORING_SVG_FLAT_DIR,
     ROUNDTRIP_MANIFEST_PATH,
     ROUNDTRIP_PAGE_PLAN_PATH,
 )
-from pptx_shapes import svg_text_fingerprint
 from slide_roster import discover_slide_svgs
 from svg_authoring_view import (
     AUTHORING_OMITTED_SOURCE_ATTRIBUTES,
@@ -62,7 +64,10 @@ from svg_authoring_view import (
     semantic_subtree_sha256,
 )
 from svg_compatibility import normalize_single_child_group_filters
+from svg_to_pptx.drawingml.paths import parse_svg_points
 from svg_to_pptx.drawingml.utils import INHERITABLE_ATTRS, parse_transform_matrix
+from svg_to_pptx.native_objects.chart_patch import chart_edit_is_data_only, patch_chart_package
+from svg_to_pptx.native_objects.marker_common import _load_payload
 
 
 SVG_NS = "http://www.w3.org/2000/svg"
@@ -647,6 +652,37 @@ def _load_page_plan(
             f"Round-trip page plan must be a file: {plan_path}"
         )
     payload = _load_json(plan_path, context="round-trip page plan")
+    sources = {doc.source_slide: doc.name for doc in documents.values()}
+    pages: list[RoundtripPage] = []
+    for page in _iter_page_plan(payload, sources):
+        context = f"page_plan.json pages[{page.output_index - 1}].svg"
+        authoring_path = _resolve_inside(authoring_dir, page.svg_name, context=context)
+        if not authoring_path.is_file():
+            raise AuthoringRoundtripError(
+                f"{context} names an unknown authoring SVG file: {page.svg_name}"
+            )
+        pages.append(page)
+
+    expected_files = set(documents) | {page.svg_name for page in pages}
+    actual_files = {
+        path.relative_to(authoring_dir).as_posix()
+        for path in authoring_dir.rglob("*.svg")
+        if path.is_file()
+    }
+    if actual_files != expected_files:
+        raise AuthoringRoundtripError(
+            "Authoring manifest/page-plan file roster differs; missing="
+            f"{sorted(expected_files - actual_files)}, "
+            f"extra={sorted(actual_files - expected_files)}"
+        )
+    return tuple(pages), True
+
+
+def _iter_page_plan(
+    payload: dict[str, Any],
+    sources: dict[int, str] | None,
+) -> Iterator[RoundtripPage]:
+    """Validate output pages without requiring local SVG files or a source manifest."""
     unknown_root_fields = sorted(set(payload) - {"schema", "pages"})
     if unknown_root_fields:
         raise AuthoringRoundtripError(
@@ -664,12 +700,7 @@ def _load_page_plan(
             "Round-trip page plan pages must be a non-empty array"
         )
 
-    documents_by_slide = {
-        document.source_slide: document
-        for document in documents.values()
-    }
-    source_count = len(documents_by_slide)
-    pages: list[RoundtripPage] = []
+    owners = {name: index for index, name in (sources or {}).items()}
     seen_svg_names: dict[str, int] = {}
     for output_index, raw in enumerate(raw_pages, start=1):
         context = f"page_plan.json pages[{output_index - 1}]"
@@ -686,13 +717,15 @@ def _load_page_plan(
             not isinstance(source_slide, int)
             or isinstance(source_slide, bool)
             or source_slide < 1
-            or source_slide > source_count
+            or (sources is not None and source_slide not in sources)
         ):
+            if sources is None:
+                raise AuthoringRoundtripError(f"{context}.source_slide must be a positive integer")
             raise AuthoringRoundtripError(
-                f"{context}.source_slide must be between 1 and {source_count}"
+                f"{context}.source_slide must be between 1 and {len(sources)}"
             )
-        source_document = documents_by_slide[source_slide]
-        svg_value = raw.get("svg", source_document.name)
+        source_name = sources[source_slide] if sources is not None else f"slide_{source_slide:02d}.svg"
+        svg_value = raw.get("svg", source_name)
         if not isinstance(svg_value, str) or not svg_value:
             raise AuthoringRoundtripError(
                 f"{context}.svg must be a non-empty authoring SVG filename"
@@ -716,46 +749,24 @@ def _load_page_plan(
                 f"{context}.svg repeats {svg_value!r}; already used by output "
                 f"page {seen_svg_names[svg_key]}"
             )
-        authoring_path = _resolve_inside(
-            authoring_dir,
-            svg_value,
-            context=f"{context}.svg",
-        )
-        if not authoring_path.is_file():
-            raise AuthoringRoundtripError(
-                f"{context}.svg names an unknown authoring SVG file: {svg_value}"
-            )
-        canonical_owner = documents.get(svg_value)
-        if (
-            canonical_owner is not None
-            and canonical_owner.source_slide != source_slide
-        ):
+        canonical_owner = owners.get(svg_value)
+        if sources is None:
+            match = re.fullmatch(r"slide_(\d+)\.svg", svg_value, re.IGNORECASE)
+            if match:
+                canonical_owner = int(match.group(1)) or None
+        if canonical_owner is not None and canonical_owner != source_slide:
             raise AuthoringRoundtripError(
                 f"{context}.svg {svg_value!r} belongs to source slide "
-                f"{canonical_owner.source_slide}, not {source_slide}"
+                f"{canonical_owner}, not {source_slide}"
             )
 
-        pages.append(RoundtripPage(
+        seen_svg_names[svg_key] = output_index
+        yield RoundtripPage(
             output_index=output_index,
             source_slide=source_slide,
             svg_name=svg_value,
-            source_svg_name=source_document.name,
-        ))
-        seen_svg_names[svg_key] = output_index
-
-    expected_files = set(documents) | {page.svg_name for page in pages}
-    actual_files = {
-        path.relative_to(authoring_dir).as_posix()
-        for path in authoring_dir.rglob("*.svg")
-        if path.is_file()
-    }
-    if actual_files != expected_files:
-        raise AuthoringRoundtripError(
-            "Authoring manifest/page-plan file roster differs; missing="
-            f"{sorted(expected_files - actual_files)}, "
-            f"extra={sorted(actual_files - expected_files)}"
+            source_svg_name=source_name,
         )
-    return tuple(pages), True
 
 
 def _output_documents(
@@ -1611,46 +1622,132 @@ def _text_body_state(occurrence: RefOccurrence, *, frame_relative: bool = False)
     ]
 
 
-def _text_body_formula_loss_warning(metadata: ET.Element, target: ET.Element, reason: str) -> str | None:
-    """Diagnose lost native math without taking over payload validation."""
-    try:
-        body = ET.fromstring(base64.b64decode((metadata.text or "").strip(), validate=True))
-    except (ValueError, binascii.Error, UnicodeDecodeError, ET.ParseError):
-        # An unreadable payload has an unknown formula count. Keep validation
-        # with the converter when the original restoration path consumes it.
-        return None
-    math_count = sum(1 for _ in body.iter("{http://schemas.microsoft.com/office/drawing/2010/main}m"))
-    marker_count = sum(
-        1 for node in target.iter()
-        if node.get("data-pptx-inline-formula") or node.get("data-pptx-replace-with") == "formula"
-    )
-    if math_count > marker_count:
-        return f"native formulas will become plain text; reason={reason}; source txBody cannot be restored"
-    return None
+def _literal_run_projection(occurrence: RefOccurrence) -> tuple[str, list[str]] | None:
+    """Mask literal text slots while retaining the frame, styles and run structure."""
+    shape = _contextual_authoring_element(occurrence.element, occurrence.root)
+    pieces = []
+    for text in shape.iter(f"{{{SVG_NS}}}text"):
+        for node in text.iter():
+            if node is not text and (
+                node.tag != f"{{{SVG_NS}}}tspan" or (node.tail or "").strip()
+            ):
+                return None
+            if not len(node) or (node.text or "").strip():
+                pieces.append(node.text or "")
+                node.text = "."
+    return semantic_subtree_sha256(shape), pieces
 
 
-def _restore_unchanged_text_body(
+def _patch_warped_text(
+    body: ET.Element,
+    current: RefOccurrence,
+    baseline: RefOccurrence,
+) -> bool:
+    """Change only a:t values with an exact source-to-projection match."""
+    before = _literal_run_projection(baseline)
+    after = _literal_run_projection(current)
+    if before is None or after is None or before[0] != after[0]:
+        return False
+    if body.find("a:p/a:fld", NS) is not None:
+        return False
+    original, edited = before[1], after[1]
+    # Wrapping and vertical layout can split a single run into several spans.
+    # A projected span crossing a native run boundary has no safe mapping.
+    index = 0
+    for run in body.findall("a:p/a:r/a:t", NS):
+        value = run.text or ""
+        offset = 0
+        start = index
+        while offset < len(value):
+            if index == len(original) or not original[index] or not value.startswith(original[index], offset):
+                return False
+            offset += len(original[index])
+            index += 1
+        run.text = "".join(edited[start:index])
+    return index == len(original) and original != edited
+
+
+def _restore_warp_carrier(target: ET.Element, source: ET.Element) -> bool:
+    """Recover the original preset layers omitted by nonsemantic projections."""
+    if target.get("data-pptx-semantic-object") == "shape":
+        return True
+    from svg_to_pptx.drawingml.converter import preserved_native_text_body
+
+    if preserved_native_text_body(source, trust_runtime_snapshot=False) is None:
+        return False
+    # For example, paragraphs with different anchors cannot share a semantic
+    # text box. A proven literal-only edit leaves all native geometry intact.
+    layers = [
+        copy.deepcopy(child) for child in source
+        if child.get("data-pptx-part") in {"geometry", "geometry-preview", "geometry-detail"}
+    ]
+    target[:] = layers + [
+        child for child in target
+        if _local_name(child.tag) == "text" or child.get("data-pptx-text-flip-compensation") == "true"
+    ]
+    for name, value in source.attrib.items():
+        if name in {"data-pptx-frame", "data-pptx-preview-sha256"} or name.startswith("data-pptx-av-"):
+            target.set(name, value)
+    return True
+
+
+def _restore_text_body(
     target: ET.Element,
     source: ET.Element,
     current: RefOccurrence,
     baseline: RefOccurrence,
-) -> str | None:
-    """Recover unchanged native text after translation, or diagnose lost math."""
+) -> list[tuple[str, str]]:
+    """Restore native text or diagnose features lost during a text rebuild."""
     metadata = next((child for child in source if child.get("data-pptx-part") == "txbody"), None)
     if metadata is None:
-        return
+        return []
+    reason = None
     geometry = _text_body_geometry(current)
     if geometry is None or geometry != _text_body_geometry(baseline):
-        return _text_body_formula_loss_warning(metadata, target, "size/transform-changed")
-    if _text_body_state(current) != _text_body_state(baseline):
+        reason = "size/transform-changed"
+    elif _text_body_state(current) != _text_body_state(baseline):
         relative_state = _text_body_state(current, frame_relative=True)
         if relative_state is None or relative_state != _text_body_state(baseline, frame_relative=True):
-            return _text_body_formula_loss_warning(metadata, target, "text-edited")
+            reason = "text-edited"
     restored = copy.deepcopy(metadata)
+    if reason:
+        try:
+            body = ET.fromstring(base64.b64decode((metadata.text or "").strip(), validate=True))
+        except (ValueError, binascii.Error, UnicodeDecodeError, ET.ParseError):
+            # The converter owns payload validation when restoring the original.
+            return []
+        warnings = []
+        math_count = sum(1 for _ in body.iter("{http://schemas.microsoft.com/office/drawing/2010/main}m"))
+        marker_count = sum(
+            1 for node in target.iter()
+            if node.get("data-pptx-inline-formula") or node.get("data-pptx-replace-with") == "formula"
+        )
+        if math_count > marker_count:
+            warnings.append((
+                "native-formula-to-text",
+                f"native formulas will become plain text; reason={reason}; source txBody cannot be restored",
+            ))
+        warp = body.find("a:bodyPr/a:prstTxWarp", NS)
+        preset = warp.get("prst") if warp is not None else None
+        if not preset or preset == "textNoShape":
+            return warnings
+        if (
+            reason != "text-edited" or math_count
+            or not _patch_warped_text(body, current, baseline)
+            or not _restore_warp_carrier(target, source)
+        ):
+            warnings.append((
+                "native-text-warp-lost",
+                f"Text will be rebuilt without prstTxWarp {preset} (reason={reason}). "
+                "Keep the original frame and run structure and change only the text to retain the warp.",
+            ))
+            return warnings
+        restored.text = base64.b64encode(ET.tostring(body, encoding="utf-8")).decode("ascii")
     # Projection compacts text runs and paragraphs. Validate that projection
     # above, then let the existing decoder validate the recovered payload.
     restored.set("data-pptx-text-sha256", svg_text_fingerprint(target))
     target.append(restored)
+    return []
 
 
 def _apply_authoring_root_attributes(
@@ -1676,6 +1773,7 @@ def _native_restore_placeholder(
         {
             "id": f"shape-{shape_key}",
             "data-pptx-object": "group",
+            "data-pptx-roundtrip-object": "native-restore-placeholder",
         },
     )
     if shape_key.isdigit():
@@ -1711,6 +1809,65 @@ def _native_restore_placeholder(
     return placeholder
 
 
+def prepare_imported_chart_edit(
+    current: ET.Element,
+    baseline: ET.Element,
+    source: ET.Element,
+    *,
+    current_root: ET.Element | None = None,
+    baseline_root: ET.Element | None = None,
+) -> tuple[dict | None, str | None]:
+    """Reuse import-time JSON and source parts for a data-only chart change."""
+    if any(element.get("data-pptx-replace-with") != "chart"
+           or element.get("data-pptx-native-authority") != "json"
+           for element in (current, baseline)):
+        return None, None
+    try:
+        edited = _load_payload(current, "chart")
+        original = _load_payload(baseline, "chart")
+    except RuntimeError as exc:
+        marker_id = current.get("id") or current.get(SOURCE_REF_ATTRIBUTE) or "<unnamed>"
+        raise AuthoringRoundtripError(f"Invalid chart {marker_id}: {exc}") from exc
+    unchanged = edited == original
+    if not unchanged and not chart_edit_is_data_only(original, edited):
+        return None, "series/point topology or non-data JSON fields changed"
+    comparison = copy.deepcopy(_contextual_authoring_element(current, current_root))
+    reference = _contextual_authoring_element(baseline, baseline_root)
+    comparison.find(f'{{{SVG_NS}}}metadata[@type="application/json"]').text = (
+        reference.find(f'{{{SVG_NS}}}metadata[@type="application/json"]').text
+    )
+    ignored = frozenset({SOURCE_REF_ATTRIBUTE, "data-pptx-fallback-sha256"})
+    if semantic_subtree_sha256(comparison, ignored_attributes=ignored) != semantic_subtree_sha256(
+        reference, ignored_attributes=ignored,
+    ):
+        return None, "chart SVG geometry or presentation changed alongside its data"
+    package = _load_payload(source, "chart").get("source_package")
+    if unchanged:
+        return package, None
+    if package is None:
+        raise AuthoringRoundtripError("Data-only chart edit has no closed source package; reimport the source deck")
+    try:
+        return patch_chart_package(package, original, edited), None
+    except RuntimeError as exc:
+        raise AuthoringRoundtripError(f"Cannot preserve data-only chart edit: {exc}") from exc
+
+
+def chart_rebuild_warning(project_path: Path, source_slide: int, source_ref: str, reason: str) -> str:
+    """Report the object's recorded import losses when a chart must rebuild."""
+    report_path = project_path / "validation" / "conversion-report.json"
+    diagnostics = []
+    if report_path.is_file():
+        report = _load_json(report_path, context="import conversion report")
+        diagnostics = [item for item in report.get("diagnostics", [])
+                       if item.get("slide_index") == source_slide
+                       and str(item.get("shape_id")) == source_ref.split(":", 1)[-1]]
+    details = "; ".join(dict.fromkeys(
+        f"{item.get('code')}: {item.get('message')}" for item in diagnostics
+    )) or "no object-specific import diagnostics were recorded"
+    return (f"native-chart-rebuilt: {reason}; JSON rebuild may omit source-only formatting. "
+            f"Import diagnostics: {details}")
+
+
 def _materialize_document(
     project_path: Path,
     document: AuthoringDocument,
@@ -1721,6 +1878,7 @@ def _materialize_document(
     *,
     page: RoundtripPage | None = None,
     pages: tuple[RoundtripPage, ...] = (),
+    unavailable_warps: dict[tuple[int, str], str] | None = None,
 ) -> dict[str, Any]:
     current_root = _parse_svg(document.authoring_path)
     baseline_root = _parse_svg(baseline_path)
@@ -1963,14 +2121,65 @@ def _materialize_document(
                         if clone.get(name) is None and source.get(name) is not None:
                             clone.set(name, str(source.get(name)))
                 _restore_preserved_effect_metadata(clone, source)
-                warning = _restore_unchanged_text_body(
-                    clone, source, current_occurrences[source_ref][0], baseline_occurrences[source_ref][0],
+                package, reason = prepare_imported_chart_edit(
+                    element, baseline_occurrences[source_ref][0].element, source,
+                    current_root=current_occurrences[source_ref][0].root,
+                    baseline_root=baseline_occurrences[source_ref][0].root,
                 )
-                if warning:
+                if package is not None:
+                    metadata = clone.find(f'{{{SVG_NS}}}metadata[@type="application/json"]')
+                    payload = _load_payload(clone, "chart")
+                    payload["source_package"] = package
+                    metadata.text = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+                    clone.set("data-pptx-roundtrip-object", "source-chart-package")
+                    # Older normalized previews emitted invisible one-point
+                    # polylines at gaps. The closed native package retains
+                    # their data; markers and labels remain in the preview.
+                    removed = 0
+                    if clone.get("data-pptx-fallback-kind") == "normalized":
+                        for parent in clone.iter():
+                            for child in list(parent):
+                                if child.tag != f"{{{SVG_NS}}}polyline":
+                                    continue
+                                try:
+                                    points = parse_svg_points(child.get("points", ""), min_points=1)
+                                except ValueError:
+                                    continue  # The geometry validator still owns malformed points.
+                                if len(points) == 1:
+                                    parent.remove(child)
+                                    removed += 1
+                    if removed:
+                        message = (f"Omitted {removed} invisible isolated line preview segment(s); "
+                                   "chart values, gaps, markers and labels are preserved. "
+                                   "Reimport the source deck to refresh the stored preview.")
+                        warnings.append({
+                            "code": "native-chart-empty-line-segment", "source_ref": source_ref,
+                            "message": message,
+                        })
+                        print(f"[ROUNDTRIP][WARNING] {source_ref}: {message}", file=sys.stderr)
+                if reason:
+                    message = chart_rebuild_warning(project_path, document.source_slide, source_ref, reason)
                     object_id = element.get("id") or source_ref
                     output_index = page.output_index if page else document.source_slide
                     warnings.append({
-                        "code": "native-formula-to-text",
+                        "code": "native-chart-rebuilt", "output_page": output_index,
+                        "source_slide": document.source_slide, "object_id": object_id,
+                        "source_ref": source_ref, "message": message,
+                    })
+                    print(f"[ROUNDTRIP][WARNING] page={output_index} object={object_id} "
+                          f"source_ref={source_ref}: {message}", file=sys.stderr)
+                text_warnings = _restore_text_body(
+                    clone, source, current_occurrences[source_ref][0], baseline_occurrences[source_ref][0],
+                )
+                if unavailable_warps and (document.source_slide, source_ref) in unavailable_warps:
+                    text_warnings.append((
+                        "native-text-warp-lost", unavailable_warps[document.source_slide, source_ref],
+                    ))
+                for code, warning in text_warnings:
+                    object_id = element.get("id") or source_ref
+                    output_index = page.output_index if page else document.source_slide
+                    warnings.append({
+                        "code": code,
                         "output_page": output_index,
                         "source_slide": document.source_slide,
                         "object_id": object_id,
@@ -2175,6 +2384,18 @@ def materialize_flat_authoring_roundtrip(
         documents,
     )
     output_documents = _output_documents(pages, documents, authoring_dir)
+    # Relationship-bearing bodies are deliberately absent from the SVG.
+    # Reuse the import warning only for source objects that actually rebuild.
+    report_path = project_path / "validation" / "conversion-report.json"
+    unavailable_warps = {}
+    if report_path.is_file():
+        report = _load_json(report_path, context="import conversion report")
+        unavailable_warps = {
+            (item["slide_index"], f"slide:{item['shape_id']}"): item["message"]
+            for item in report.get("diagnostics", [])
+            if item.get("code") == "native-text-warp-unavailable"
+            and item.get("slide_index") and item.get("shape_id")
+        }
     current_assets, inventory = _load_current_assets(
         project_path,
         authoring_dir,
@@ -2206,6 +2427,7 @@ def materialize_flat_authoring_roundtrip(
                 baseline_assets,
                 page=page,
                 pages=pages,
+                unavailable_warps=unavailable_warps,
             )
             for page, document in zip(pages, output_documents)
         ]

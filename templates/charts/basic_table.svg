@@ -14,9 +14,10 @@
         <text x="80" y="100" font-family="Roboto, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="14" font-weight="700" fill="#64748B" letter-spacing="1">BASIC TABLE FORMAT · TRADITIONAL FULL GRID WITH ALIGNMENT RULES</text>
     </g>
     <!-- ==================== Table Structure ==================== -->
-    <g id="basic_table" data-pptx-bounds="0 127 1280 386" data-pptx-replace-with="table">
+    <g id="basic_table" data-pptx-bounds="0 127 1280 386" data-pptx-replace-with="table" data-pptx-fallback-sha256="e5a0a3d66926fe125229fd7665af453037f751cac47b0d130e49c43aea4901cb">
         <metadata type="application/json">
             {
+              "schema": "ppt-master.semantic-table.v2",
               "name": "basic_table",
               "x": 80,
               "y": 150,
@@ -40,8 +41,8 @@
                 "valign": "middle"
               },
               "columns": [
-                {"text": "PROJECT ID", "bold": true},
-                {"text": "PROJECT DESCRIPTION", "bold": true},
+                {"text": "PROJECT ID", "align": "l", "bold": true},
+                {"text": "PROJECT DESCRIPTION", "align": "l", "bold": true},
                 {"text": "DEPARTMENT", "align": "ctr", "bold": true},
                 {"text": "HEADCOUNT", "align": "ctr", "bold": true},
                 {"text": "BUDGET (USD)", "align": "r", "bold": true}

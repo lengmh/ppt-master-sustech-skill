@@ -56,12 +56,24 @@ from PIL import (
     ImageOps,
 )
 
+from image_normalization import normalize_grayscale_depth
+
 _GRID_RE = re.compile(r"^\s*(\d+)\s*[xX×]\s*(\d+)\s*$")
 _BG_BUCKET_SIZE = 16
 _BG_SAMPLE_BORDER = 2
 _BG_SAMPLE_MAX_SIDE = 256
 _DEFAULT_FEATHER = 4
 _BOUNDARY_OPAQUE_ALPHA = 32
+# Same rule as image_layers.layer_alpha: any pixel this transparent means the
+# image already carries real alpha, so its ground is not a key colour.
+_NATIVE_ALPHA_FLOOR = 20
+# Faint 3x3-supported glow/shadow threshold unioned into the --trim crop box on
+# natively transparent sheets after a zero-padded 3x3 opening.
+_NATIVE_ALPHA_SOFT_FLOOR = 6
+_NATIVE_ALPHA_SOFT_OPEN_SIZE = 3
+# Maximum shift (as a fraction of one nominal cell span) when snapping an
+# interior divider of a natively transparent sheet into a zero-alpha gutter.
+_NATIVE_ALPHA_GUTTER_SEARCH_FRACTION = 0.25
 _SHEET_DIAGNOSTIC_BORDER_RATIO = 0.01
 _SHEET_DIAGNOSTIC_BUCKET_SIZE = 4
 # Isolated pixels this close to the key are compression or ringing artifacts a
@@ -626,6 +638,22 @@ def _content_masks(
     return trim_mask, alpha_mask, None, diff
 
 
+def _touched_edges(
+    bbox: tuple[int, int, int, int], cell_size: tuple[int, int]
+) -> list[str]:
+    cell_width, cell_height = cell_size
+    edges = []
+    if bbox[0] <= 0:
+        edges.append("left")
+    if bbox[1] <= 0:
+        edges.append("top")
+    if bbox[2] >= cell_width:
+        edges.append("right")
+    if bbox[3] >= cell_height:
+        edges.append("bottom")
+    return edges
+
+
 def _keying_findings(
     label: str,
     cell_size: tuple[int, int],
@@ -679,16 +707,7 @@ def _keying_findings(
             )
 
     if trim:
-        cell_width, cell_height = cell_size
-        touched_edges = []
-        if bbox[0] <= 0:
-            touched_edges.append("left")
-        if bbox[1] <= 0:
-            touched_edges.append("top")
-        if bbox[2] >= cell_width:
-            touched_edges.append("right")
-        if bbox[3] >= cell_height:
-            touched_edges.append("bottom")
+        touched_edges = _touched_edges(bbox, cell_size)
         if touched_edges:
             drift = _edge_drift(trim_mask, diff, touched_edges)
             if drift is not None:
@@ -857,14 +876,185 @@ def _edge_drift(
     return len(hits), distance, len(hits) <= _EDGE_DRIFT_MAX_PIXELS
 
 
+def _empty_alpha_lines(mask: Image.Image, axis: str) -> list[bool]:
+    """Return True for each row ('y') or column ('x') with no content pixels."""
+    scan = mask.transpose(Image.Transpose.TRANSPOSE) if axis == "x" else mask
+    width, height = scan.size
+    raw = scan.tobytes()
+    return [b"\xff" not in raw[y * width : (y + 1) * width] for y in range(height)]
+
+
+def _snap_dividers_1d(empty: list[bool], count: int) -> tuple[list[int], int, int]:
+    """Snap interior grid dividers into nearby >=2 px zero-alpha valleys.
+
+    Returns ``(splits, unsnapped_count, snapped_count)``. Dividers that already
+    sit in a zero-alpha gutter (both adjacent lines empty) stay untouched.
+    """
+    span = len(empty)
+    splits = [round(i * span / count) for i in range(count + 1)]
+    if count <= 1 or span < 2:
+        return splits, 0, 0
+
+    max_shift = max(1, round((span / count) * _NATIVE_ALPHA_GUTTER_SEARCH_FRACTION))
+    valleys: list[tuple[int, int]] = []
+    idx = 0
+    while idx < span:
+        if not empty[idx]:
+            idx += 1
+            continue
+        start = idx
+        while idx < span and empty[idx]:
+            idx += 1
+        if idx - start >= 2:
+            valleys.append((start, idx - 1))
+
+    content_prefix = [0] * (span + 1)
+    running = 0
+    for pos, is_empty in enumerate(empty):
+        if not is_empty:
+            running += 1
+        content_prefix[pos + 1] = running
+
+    snapped = 0
+    unsnapped = 0
+    for i in range(1, count):
+        nom = splits[i]
+        if 1 <= nom < span and empty[nom - 1] and empty[nom]:
+            continue
+        best: Optional[tuple[int, int, int, int]] = None
+        lo_bound = splits[i - 1] + 1
+        hi_bound = splits[i + 1] - 1
+        for v_start, v_end in valleys:
+            # Valid cut positions inside [v_start, v_end] with both cut-1 and
+            # cut empty are [v_start + 1, v_end].
+            if v_end < nom:
+                dist = nom - v_end
+            elif nom < v_start + 1:
+                dist = (v_start + 1) - nom
+            else:
+                dist = 0
+            if dist > max_shift:
+                continue
+            mid = (v_start + v_end + 1) // 2
+            if not (lo_bound <= mid <= hi_bound):
+                continue
+            # Never snap in a way that leaves either neighbouring cell empty.
+            if content_prefix[mid] - content_prefix[splits[i - 1]] == 0:
+                continue
+            if content_prefix[splits[i + 1]] - content_prefix[mid] == 0:
+                continue
+            candidate = (dist, -(v_end - v_start + 1), abs(mid - nom), mid)
+            if best is None or candidate < best:
+                best = candidate
+        if best is not None:
+            splits[i] = best[3]
+            snapped += 1
+        else:
+            unsnapped += 1
+    return splits, unsnapped, snapped
+
+
+def _native_alpha_cell_boxes(
+    sheet: Image.Image, rows: int, cols: int
+) -> tuple[list[list[tuple[int, int, int, int]]], int]:
+    """Compute cell boxes for a natively transparent sheet, snapping interior
+    dividers that cross content into nearby empty-alpha gutters.
+
+    Tries row-first splitting first, and falls back to column-first splitting
+    only if column-first resolves strictly more interior crossings.
+    """
+    sw, sh = sheet.size
+    mask = sheet.getchannel("A").point(
+        lambda value: 255 if value >= _NATIVE_ALPHA_FLOOR else 0
+    )
+
+    def _row_first() -> tuple[list[list[tuple[int, int, int, int]]], int, int]:
+        y_splits, y_un, y_snap = _snap_dividers_1d(_empty_alpha_lines(mask, "y"), rows)
+        boxes: list[list[tuple[int, int, int, int]]] = []
+        total_un = y_un
+        total_snap = y_snap
+        for r in range(rows):
+            y0, y1 = y_splits[r], y_splits[r + 1]
+            strip = mask.crop((0, y0, sw, y1))
+            x_splits, x_un, x_snap = _snap_dividers_1d(_empty_alpha_lines(strip, "x"), cols)
+            total_un += x_un
+            total_snap += x_snap
+            boxes.append([(x_splits[c], y0, x_splits[c + 1], y1) for c in range(cols)])
+        return boxes, total_un, total_snap
+
+    boxes, unsnapped, snapped = _row_first()
+    if rows > 1 and cols > 1 and unsnapped > 0:
+        x_splits, x_un, x_snap = _snap_dividers_1d(_empty_alpha_lines(mask, "x"), cols)
+        col_boxes: list[list[tuple[int, int, int, int]]] = [
+            [(0, 0, 0, 0)] * cols for _ in range(rows)
+        ]
+        col_un = x_un
+        col_snap = x_snap
+        for c in range(cols):
+            x0, x1 = x_splits[c], x_splits[c + 1]
+            strip = mask.crop((x0, 0, x1, sh))
+            y_splits, y_un, y_snap = _snap_dividers_1d(_empty_alpha_lines(strip, "y"), rows)
+            col_un += y_un
+            col_snap += y_snap
+            for r in range(rows):
+                col_boxes[r][c] = (x0, y_splits[r], x1, y_splits[r + 1])
+        if col_un < unsnapped:
+            return col_boxes, col_snap
+    return boxes, snapped
+
+
+def _native_alpha_trim_bbox(
+    alpha_mask: Image.Image, strong_bbox: tuple[int, int, int, int]
+) -> tuple[int, int, int, int]:
+    """Expand a native-alpha trim box with 3x3-supported faint alpha regions.
+
+    Unions ``strong_bbox`` (``alpha >= _NATIVE_ALPHA_FLOOR``) with the bounding
+    box of ``alpha >= _NATIVE_ALPHA_SOFT_FLOOR`` after a zero-padded 3x3
+    morphological opening, keeping 3x3-supported faint halos or shadows while
+    discarding smaller specks; the crop retains the original RGBA pixels and
+    thin strong strokes remain protected by ``strong_bbox``.
+    """
+    w, h = alpha_mask.size
+    pad = _NATIVE_ALPHA_SOFT_OPEN_SIZE // 2
+    soft_mask = alpha_mask.point(
+        lambda value: 255 if value >= _NATIVE_ALPHA_SOFT_FLOOR else 0
+    )
+    opened = (
+        ImageOps.expand(soft_mask, border=pad, fill=0)
+        .filter(ImageFilter.MinFilter(_NATIVE_ALPHA_SOFT_OPEN_SIZE))
+        .filter(ImageFilter.MaxFilter(_NATIVE_ALPHA_SOFT_OPEN_SIZE))
+        .crop((pad, pad, w + pad, h + pad))
+    )
+    soft_bbox = opened.getbbox()
+    if soft_bbox is None:
+        return strong_bbox
+    return (
+        min(strong_bbox[0], soft_bbox[0]),
+        min(strong_bbox[1], soft_bbox[1]),
+        max(strong_bbox[2], soft_bbox[2]),
+        max(strong_bbox[3], soft_bbox[3]),
+    )
+
+
 def _log_keying_findings(
     findings: list[str],
     *,
     sheet_border: tuple[tuple[int, int, int], int, int] | None = None,
     tolerance: int,
     notices: list[str] | None = None,
+    native_alpha: bool = False,
 ) -> None:
-    """Report incomplete flat-background keying."""
+    """Report incomplete flat-background keying or native-alpha cell collisions."""
+    if native_alpha:
+        _log("\n[WARN] Native-alpha cell isolation failed — content reaches a")
+        _log("       cell edge:")
+        for finding in findings:
+            _log(f"       - {finding}")
+        _log("       Fix: regenerate with every element fully inside its own cell "
+             "and away from the outer image edges (leaving a clear transparent "
+             "gutter between cells). Chroma-key options (--bg / --tolerance) "
+             "are ignored on natively transparent sheets.")
+        return
     _log("\n[WARN] Alpha extraction is incomplete — the key field or cell")
     _log("       isolation failed:")
     for finding in findings:
@@ -984,9 +1174,21 @@ def slice_sheet(
                 raise ValueError(f"--alpha requires .png output names, got {name!r}")
 
     with Image.open(sheet_path) as source:
-        sheet = ImageOps.exif_transpose(source).convert("RGBA")
+        with ImageOps.exif_transpose(source) as oriented:
+            normalized = normalize_grayscale_depth(oriented, source_format=source.format)
+            try:
+                sheet = normalized.convert("RGBA")
+            finally:
+                if normalized is not oriented:
+                    normalized.close()
     sw, sh = sheet.size
-    uneven_sheet = (trim or alpha) and _sheet_keys_by_dominance(sheet, bg)
+    native_alpha = (trim or alpha) and (
+        sheet.getchannel("A").getextrema()[0] < _NATIVE_ALPHA_FLOOR
+    )
+    uneven_sheet = (
+        (trim or alpha) and not native_alpha
+        and _sheet_keys_by_dominance(sheet, bg)
+    )
     output_dir.mkdir(parents=True, exist_ok=True)
 
     stem = sheet_path.stem
@@ -995,13 +1197,28 @@ def slice_sheet(
     written: list[Path] = []
     findings: list[str] = []
     notices: list[str] = []
+    native_boxes: Optional[list[list[tuple[int, int, int, int]]]] = None
+    if native_alpha:
+        notices.append(
+            "the sheet carries its own transparency; --trim/--alpha use it"
+            + (" and ignore --bg" if bg is not None else "")
+        )
+        native_boxes, snapped_dividers = _native_alpha_cell_boxes(sheet, rows, cols)
+        if snapped_dividers:
+            notices.append(
+                f"snapped {snapped_dividers} interior grid divider(s) to "
+                "transparent gutter(s)"
+            )
 
     idx = 0
     for r in range(rows):
         for c in range(cols):
-            # Integer cell box via per-index rounding to avoid drift.
-            x0, x1 = round(c * sw / cols), round((c + 1) * sw / cols)
-            y0, y1 = round(r * sh / rows), round((r + 1) * sh / rows)
+            if native_boxes is not None:
+                x0, y0, x1, y1 = native_boxes[r][c]
+            else:
+                # Integer cell box via per-index rounding to avoid drift.
+                x0, x1 = round(c * sw / cols), round((c + 1) * sw / cols)
+                y0, y1 = round(r * sh / rows), round((r + 1) * sh / rows)
             if inset_x > 0 or inset_y > 0:
                 dx = round((x1 - x0) * inset_x)
                 dy = round((y1 - y0) * inset_y)
@@ -1012,7 +1229,23 @@ def slice_sheet(
             alpha_mask: Optional[Image.Image] = None
             keyed_rgb: Optional[Image.Image] = None
             bbox = None
-            if trim or alpha:
+            if native_alpha:
+                alpha_mask = cell.getchannel("A")
+                trim_mask = alpha_mask.point(
+                    lambda value: 255 if value >= _NATIVE_ALPHA_FLOOR else 0
+                )
+                bbox = trim_mask.getbbox()
+                if bbox is None:
+                    raise ValueError(f"cell ({r},{c}) is fully transparent; no element was sliced")
+                touched_edges = _touched_edges(bbox, cell.size) if trim else []
+                if touched_edges:
+                    findings.append(
+                        f"cell ({r},{c}): content reaches the "
+                        f"{'/'.join(touched_edges)} cell edge(s) (native transparency)"
+                    )
+                if trim:
+                    bbox = _native_alpha_trim_bbox(alpha_mask, bbox)
+            elif trim or alpha:
                 cell_bg = bg if bg is not None else _sample_bg(cell, tolerance)
                 cell_notices: list[str] = []
                 trim_mask, alpha_mask, keyed_rgb, diff = _content_masks(
@@ -1084,14 +1317,24 @@ def slice_sheet(
                 strict_alpha=strict_alpha, bg=bg, tolerance=retry_tolerance,
                 _auto_retry=False,
             )
-        sheet_border = _sample_sheet_border(sheet) if strict_alpha else None
+        sheet_border = (
+            _sample_sheet_border(sheet)
+            if (strict_alpha and not native_alpha)
+            else None
+        )
         _log_keying_findings(
             findings,
             sheet_border=sheet_border,
             tolerance=tolerance,
             notices=notices,
+            native_alpha=native_alpha,
         )
         if strict_alpha:
+            if native_alpha:
+                raise ValueError(
+                    "strict alpha validation found content reaching a cell edge "
+                    "on a natively transparent sheet; no output files were written"
+                )
             raise ValueError(
                 "strict alpha validation found incomplete background keying; "
                 "no output files were written"
@@ -1099,6 +1342,23 @@ def slice_sheet(
 
     for notice in notices:
         _log(f"[WARN] {notice}")
+
+    source_path = sheet_path.resolve()
+    for _, _, _, out_path in prepared:
+        if out_path.is_symlink():
+            raise ValueError(
+                f"output is a symlink: {out_path}; "
+                "remove the output symlink or choose unused --names before rerunning; "
+                "no output files were written"
+            )
+        if out_path.resolve() == source_path or (
+            out_path.exists() and out_path.samefile(sheet_path)
+        ):
+            raise ValueError(
+                f"output would overwrite the source sheet: {out_path}; "
+                "choose unused --names, a different --prefix, or a different --output directory; "
+                "no output files were written"
+            )
 
     for r, c, cell, out_path in prepared:
         cell.save(out_path)

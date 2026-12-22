@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg"
+  lang="zh-CN" font-family="Microsoft YaHei, Arial, sans-serif"
   viewBox="0 0 1280 720" width="1280" height="720"
   data-pptx-master="sustech_academic_master" data-pptx-master-name="SUSTech Academic"
   data-pptx-layout="cover" data-pptx-layout-name="Cover">
@@ -18,31 +19,31 @@
     data-pptx-layer="layout" data-pptx-editable="false"/>
   <line id="cover-title-rule" x1="458" y1="336" x2="1192" y2="336" stroke="#CECECE" stroke-width="1"
     data-pptx-layer="layout" data-pptx-editable="false"/>
-  <text id="cover-presenter-label" x="88" y="392" fill="#585555" font-family="Microsoft YaHei, Arial, sans-serif" font-size="15"
+  <text id="cover-presenter-label" x="88" y="392" fill="#585555" font-size="15"
     data-pptx-layer="layout" data-pptx-editable="false">汇报人 / Presenter</text>
-  <text id="cover-date-label" x="88" y="474" fill="#585555" font-family="Microsoft YaHei, Arial, sans-serif" font-size="15"
+  <text id="cover-date-label" x="88" y="474" fill="#585555" font-size="15"
     data-pptx-layer="layout" data-pptx-editable="false">日期 / Date</text>
   <rect id="cover-brand-card" x="882" y="368" width="310" height="82" fill="#FFFFFF" fill-opacity="0.72" rx="14"
     data-pptx-layer="layout" data-pptx-editable="false"/>
-  <text id="cover-brand-card-title" x="910" y="404" fill="#003F43" font-family="Microsoft YaHei, Arial, sans-serif" font-size="16" font-weight="bold"
-    data-pptx-layer="layout" data-pptx-editable="false">SUSTech Official Academic Template</text>
-  <text id="cover-brand-card-subtitle" x="910" y="430" fill="#585555" font-family="Microsoft YaHei, Arial, sans-serif" font-size="13"
-    data-pptx-layer="layout" data-pptx-editable="false">Official · Academic · Restrained · School-branded</text>
+  <text id="cover-brand-card-title" x="910" y="404" fill="#003F43" font-size="16" font-weight="bold"
+    data-pptx-layer="layout" data-pptx-editable="false">南方科技大学</text>
+  <text id="cover-brand-card-subtitle" x="910" y="430" fill="#585555" font-size="13"
+    data-pptx-layer="layout" data-pptx-editable="false">SUSTech</text>
 
   <g id="cover-title-slot" data-pptx-placeholder="title" data-pptx-bounds="88 176 900 86">
     <text id="cover-title-carrier" data-pptx-carrier="true" x="88" y="242" fill="#B63742"
-      font-family="Microsoft YaHei, Arial, sans-serif" font-size="52" font-weight="bold">{{TITLE}}</text>
+      font-size="52" font-weight="bold">{{TITLE}}</text>
   </g>
   <g id="cover-subtitle-slot" data-pptx-placeholder="subtitle" data-pptx-idx="1" data-pptx-bounds="88 262 900 64">
     <text id="cover-subtitle-carrier" data-pptx-carrier="true" x="88" y="312" fill="#003F43"
-      font-family="Microsoft YaHei, Arial, sans-serif" font-size="34" font-weight="bold">{{SUBTITLE}}</text>
+      font-size="34" font-weight="bold">{{SUBTITLE}}</text>
   </g>
   <g id="cover-author-slot" data-pptx-placeholder="body" data-pptx-idx="2" data-pptx-bounds="88 398 500 42">
     <text id="cover-author-carrier" data-pptx-carrier="true" x="88" y="426" fill="#1D1C1C"
-      font-family="Microsoft YaHei, Arial, sans-serif" font-size="26" font-weight="bold">{{AUTHOR}}</text>
+      font-size="26" font-weight="bold">{{AUTHOR}}</text>
   </g>
   <g id="cover-date-slot" data-pptx-placeholder="date" data-pptx-idx="3" data-pptx-bounds="88 480 360 36">
     <text id="cover-date-carrier" data-pptx-carrier="true" x="88" y="506" fill="#003F43"
-      font-family="Microsoft YaHei, Arial, sans-serif" font-size="24" font-weight="bold">{{DATE}}</text>
+      font-size="24" font-weight="bold">{{DATE}}</text>
   </g>
 </svg>

@@ -8,9 +8,9 @@
 
 | 项目 | 值 |
 |---|---|
-| Release Version | `r6.7.3-v0.4.0` |
-| Upstream Baseline | `hugohe3/ppt-master@v6.7.3` |
-| Post-tag Tracking | 2 commits; `523e5bd972f94c3cac8742fec0d54d43824a17bb` |
+| Source Version | `r8.0.0-v0.4.0` |
+| Upstream Baseline | `hugohe3/ppt-master@v8.0.0` |
+| Post-tag Tracking | 2 commits; `eb2f120958e35c3c72c7eaea6c95473947c05463` |
 | Root Directory | `ppt-master/` |
 
 ## 文档列表
@@ -28,6 +28,7 @@
 - `SKILL.md` 是 agent 主入口。
 - `VERSION` 和 `RELEASE_META.json` 记录版本、上游基线和追踪范围。
 - `docs/Roadmap.md` 记录 SUSTech 特有增强和上游兼容关注项。
+- [Quick 模式](../workflows/profiles/quick-generate.md)默认直接生成；需要确认或审阅时，使用 [Guided 模式](../workflows/generate-pptx.md)。
+- [南科大学术模板](../templates/decks/sustech_academic_official/templates/design_spec.md)说明了八个原型的选择、固定图片登记和占位符用法。
 - 新建 Brand、Style、Layout、Deck 模板只使用 `design_spec.md`；已有 `brief_lock.json` 仅用于兼容性读取和显式严格审计。
 - `scripts/docs/ppt-text-normalize.md` 记录当前内置 `ppt_text_normalize` Safe MVP；本发布线公开支持 `scan` / `apply`。
-- 当前发布只承诺 `ppt_text_normalize` 的 `scan` / `apply` 能力。

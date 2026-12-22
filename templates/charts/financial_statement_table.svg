@@ -14,9 +14,10 @@
         <text x="80" y="100" font-size="14" font-weight="700" fill="#64748B" letter-spacing="1">Q1 - Q3 2025 · IN MILLIONS USD (UNAUDITED)</text>
     </g>
     <!-- ==================== Table Structure ==================== -->
-    <g id="financial_statement_table" data-pptx-bounds="80 140 1120 550" data-pptx-replace-with="table">
+    <g id="financial_statement_table" data-pptx-bounds="80 140 1120 550" data-pptx-replace-with="table" data-pptx-fallback-sha256="c4558cac9b0b221f88b4ca7c17e0f1bbfb722f5a0df975a8bcd01d2cbc7e5262">
         <metadata type="application/json">
             {
+              "schema": "ppt-master.semantic-table.v2",
               "name": "financial_statement_table",
               "x": 80,
               "y": 160,
@@ -40,7 +41,7 @@
                 "valign": "middle"
               },
               "columns": [
-                {"text": "FINANCIAL LINE ITEM", "bold": true},
+                {"text": "FINANCIAL LINE ITEM", "align": "l", "bold": true},
                 {"text": "Q1 2025", "align": "r", "bold": true},
                 {"text": "Q2 2025", "align": "r", "bold": true},
                 {"text": "Q3 2025", "align": "r", "bold": true},

@@ -18,7 +18,12 @@ from typing import Any
 
 from template_brief_lock import load_brief_lock
 from svg_quality_checker import SVGQualityChecker
-from register_template import SpecParseError, _has_kind_qualified_spec, _validate_spec_shape
+from register_template import (
+    SpecParseError,
+    _has_kind_qualified_spec,
+    _validate_spec_shape,
+    get_library_scope,
+)
 
 REQUIRED_PERSONALITY_SPEC_SECTIONS = [
     "## I. Template Overview",
@@ -319,15 +324,15 @@ def _run_svg_quality_checker(
 
 def _run_register_preflight(template_dir: Path, kind: str, errors: list[str], warnings: list[str]) -> None:
     script_path = Path(__file__).with_name("register_template.py")
-    kind_dir = {"brand": "brands", "layout": "layouts", "deck": "decks"}[kind]
-    kind_root = script_path.parent.parent.resolve() / "templates" / kind_dir
-    try:
-        template_dir.resolve().relative_to(kind_root)
-    except ValueError:
-        warnings.append(f"register preflight skipped: template_dir is outside templates/{kind_dir}/")
+    scope = get_library_scope(template_dir, kind)
+    if scope is None:
+        warnings.append("register preflight skipped: template_dir is outside the template libraries")
         return
+    command = [sys.executable, str(script_path), template_dir.name, "--kind", kind, "--dry-run"]
+    if scope == "builtin":
+        command.append("--builtin")
     completed = subprocess.run(
-        [sys.executable, str(script_path), template_dir.name, "--kind", kind, "--dry-run"],
+        command,
         cwd=script_path.parent.parent,
         capture_output=True,
         text=True,

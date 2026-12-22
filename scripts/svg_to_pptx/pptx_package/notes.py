@@ -14,6 +14,9 @@ from ..drawingml.utils import (
 )
 
 
+_ATX_HEADING_RE = re.compile(r'^ {0,3}#{1,6}(?:[ \t]+|$)')
+
+
 def markdown_to_plain_text(md_content: str) -> str:
     """Convert Markdown notes to plain text for PPTX notes.
 
@@ -30,12 +33,12 @@ def markdown_to_plain_text(md_content: str) -> str:
 
     lines: list[str] = []
     for line in md_content.split('\n'):
-        if line.startswith('#'):
-            text = re.sub(r'^#+\s*', '', line).strip()
-            text = strip_inline_bold(text)
+        heading = _ATX_HEADING_RE.match(line)
+        if heading:
+            text = strip_inline_bold(line[heading.end():].strip())
             if text:
                 lines.append(text)
-                lines.append('')
+            lines.append('')
         elif line.strip().startswith('- '):
             item_text = line.strip()[2:]
             item_text = strip_inline_bold(item_text)
@@ -202,8 +205,24 @@ def create_notes_slide_rels_xml(
 </Relationships>'''
 
 
-def create_notes_master_xml(primary_language: str | None = None) -> str:
-    """Create a minimal PowerPoint-compatible notes master XML."""
+def create_notes_master_xml(
+    primary_language: str | None = None,
+    *,
+    slide_width_emu: int = 9_144_000,
+    slide_height_emu: int = 6_858_000,
+) -> str:
+    """Create a notes master with a centered, aspect-preserving slide thumbnail."""
+    if slide_width_emu <= 0 or slide_height_emu <= 0:
+        raise ValueError("Use positive slide dimensions for the notes master")
+
+    # Use the notes body's width and retain the original 4:3 thumbnail's vertical bounds.
+    box_width, box_height = 5_486_400, 3_429_000
+    scale = min(box_width / slide_width_emu, box_height / slide_height_emu)
+    thumb_width = max(1, round(slide_width_emu * scale))
+    thumb_height = max(1, round(slide_height_emu * scale))
+    thumb_left = (6_858_000 - thumb_width) // 2
+    thumb_top = 685_800 + (box_height - thumb_height) // 2
+
     language = (
         normalize_language_tag(primary_language)
         if primary_language is not None
@@ -267,8 +286,8 @@ def create_notes_master_xml(primary_language: str | None = None) -> str:
         </p:nvSpPr>
         <p:spPr>
           <a:xfrm>
-            <a:off x="1143000" y="685800"/>
-            <a:ext cx="4572000" cy="3429000"/>
+            <a:off x="{thumb_left}" y="{thumb_top}"/>
+            <a:ext cx="{thumb_width}" cy="{thumb_height}"/>
           </a:xfrm>
           <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
         </p:spPr>

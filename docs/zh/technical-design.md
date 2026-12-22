@@ -12,60 +12,16 @@
 
 ---
 
-## 系统架构
+## 路由与生成模式
 
-```
-用户输入 (PDF/DOCX/XLSX/URL/Markdown)
-    ↓
-[源内容转换] → source_to_md/pdf_to_md.py / doc_to_md.py / excel_to_md.py / ppt_to_md.py / web_to_md.py
-    ↓
-[创建项目] → project_manager.py init <项目名> --format <格式>
-    ↓
-[模板处理（可选）] — 默认跳过，直接自由设计
-    用户主动点名模板时：复制模板文件到项目目录
-    需要新建全局模板：使用 /create-template 工作流单独完成
-    ↓
-[Strategist] 策略师 - 八项确认与设计规范 → design_spec.md + spec_lock.md
-    ↓
-[Image Acquisition] 图片获取（当资源列表中有需要 AI 生成或网络搜索的图片时）
-    ↓
-[Executor] 执行师
-    ├── 视觉构建：连续生成所有 SVG 页面 → svg_output/
-    ├── [Quality Check] svg_quality_checker.py（强制通过，0 错误）
-    └── 讲稿生成：完整讲稿 → notes/total.md
-    ↓
-[图表校准（可选）] → verify-charts 工作流（含数据图表的幻灯片在此步骤校准坐标）
-    ↓
-[视觉自检（可选，opt-in）] → visual-review 工作流（仅在用户明确请求时触发）
-    ↓
-[后处理] → total_md_split.py（拆分讲稿）→ finalize_svg.py → svg_to_pptx.py
-    ↓
-输出：
-    exports/
-    ├── presentation_<timestamp>.pptx          ← 原生形状版（DrawingML）— 唯一标准产物，编辑/交付从这里走
-    └── presentation_<timestamp>_svg.pptx      ← SVG 快照版 pptx — 像素级视觉参考（加 --svg-snapshot 时生成）
+[路由规则](../../workflows/routing.md)区分三种任务：生成新演示稿、创建可复用模板、保留源结构编辑原生 PPTX。仅供视觉参考的演示稿不等于待编辑的源稿。使用 `inspect-reference` 分析参考稿，不把它当作正文导入。
 
-    # 默认流程（未指定 -o）始终写入
-    backup/<timestamp>/
-    └── svg_output/                            ← Executor 原始 SVG 备份（重跑 finalize_svg → svg_to_pptx 即可重建 pptx）
-```
+| 生成模式 | 适用场景 | 规划产物 |
+|---|---|---|
+| [Quick](../../workflows/profiles/quick-generate.md) | 默认路径，可直接使用指定模板根目录。图片转 PPTX 固定使用此模式。 | `init --quick-generate` 后直接创作，不要求项目设计说明、执行锁或确认面板。 |
+| [Guided](../../workflows/generate-pptx.md) | 明确要求规划、确认、交互选模板、审阅大纲、分阶段接续或实时预览。 | 先确认项目及模板，再确认约束。编写 `design_spec.md`，通过 `compile-lock` 派生 `spec_lock.md`。 |
 
----
-
-## 技术流程
-
-**核心流程：AI 生成 SVG → 后处理转换为 DrawingML（PPTX）。**
-
-整个流程分为三个阶段：
-
-**第一阶段：内容理解与设计规划**
-源文档（PDF/DOCX/URL/Markdown）经过转换变为结构化文本，由 Strategist 角色完成内容分析、页面规划和设计风格确认，输出完整的设计规格。
-
-**第二阶段：AI 视觉生成**
-Executor 角色逐页生成演示文稿的视觉内容，输出为 SVG 文件。这个阶段的产物是**设计稿**，而非成品。
-
-**第三阶段：工程化转换**
-后处理脚本将 SVG 转换为 DrawingML，每一个形状都变成真正的 PowerPoint 原生对象——可点击、可编辑、可改色，而不是嵌入的图片。
+两种模式都遵守明确指令，未指定的维度保持自由。两者最终都经过 SVG 创作、校验和原生草稿检查。修改已有 PPTX 则走独立的[原生编辑流程](../../workflows/edit-native-pptx.md)。
 
 ---
 
@@ -100,9 +56,7 @@ SVG 也是唯一同时满足流程中所有角色需要的格式：**AI 能可�
 
 ## 源内容转换
 
-源文档（PDF / DOCX / EPUB / XLSX / PPTX / 网页）在流水线启动前先被归一化为 Markdown——这是 Strategist 阅读的事实源。两个设计选择塑造了转换器：
-
-**Native-Python 优先，外部二进制兜底。** 常见格式由纯 Python wheel 处理，pandoc 仅在长尾的小众格式时才被调用。让每个用户都去装一份可能没有权限装的系统级二进制是一种可用性税，而 95% 的输入是 docx / pdf / html，付这种税不划算。
+使用 `scripts/source_to_md.py` 处理支持的文档与网址，按输入类型选择转换器。部分格式需要外部 Pandoc。只有对话文本时跳过源文件导入。区分原始输入、转换后的 Markdown 和实际插入页面的图片。
 
 **TLS 指纹模拟应对高安全站点。** 网页抓取默认模拟 Chrome TLS 指纹。微信公众号和不少 CDN 直接屏蔽 Python 默认 `requests` 握手；用一个依赖把这事一并解决，比维持一份 Node.js 抓取器作为主路径更划算。
 
@@ -110,7 +64,7 @@ SVG 也是唯一同时满足流程中所有角色需要的格式：**AI 能可�
 
 ## 项目结构与生命周期
 
-项目布局里非显然的一点是 `import-sources` 的**非对称默认**：仓库**外**的文件默认 *copy*（保留用户原件），仓库**内**的文件默认 *move*（避免中间产物被误提交）。这种不对称恰好对应自然的风险画像——仓库外的文件一般是用户资产、不该动；仓库内的文件一般是临时产物、应该清理。一个统一默认无论选 copy 还是 move，每次都会在另一种场景出错。
+`import-sources` 只会移动仓库 `projects/` 目录树下的源文件；如需保留这些原件，使用 `--copy`。其他本地路径即便指定 `--move` 也只复制。
 
 ---
 
@@ -124,7 +78,7 @@ PPT Master 不只服务 PPT——同一套 SVG → DrawingML 流水线还能产�
 
 ## 模板系统与可选路径
 
-模板是**可选项，不是默认**。Strategist 默认走自由设计——AI 完全凭源内容创造视觉系统。模板路径只在用户显式触发时启用。
+模板可选。Quick 直接安装指定的工作区，Guided 在两阶段确认之间安装所选模板。传入同时包含 `templates/` 和同级素材的工作区根目录，详见[模板架构](templates-architecture.md)。
 
 **为什么默认自由设计。** 模板是地板，但很容易变成天花板：它会把整个 deck 锁进模板自有的视觉惯用语，无视内容本身想要怎样被呈现。自由设计的布局从源内容的结构推导而来，而不是从一套固定语法套上去——视觉节奏跟着内容走，而不是跟内容打架。约束模式在窄场景里确实更好（品牌锁定的 deck、强类型场景如学术答辩或政府报告），所以它一直在；但 AI 不主动去抓，是用户去抓。
 
@@ -134,48 +88,19 @@ PPT Master 不只服务 PPT——同一套 SVG → DrawingML 流水线还能产�
 
 ---
 
-## 角色系统：单一流水线中的三个专业代理
+## 规划与执行约束
 
-PPT Master 用的是**单主代理内的角色切换**，不是并行子代理。这个选择有三条互相支撑的理由：
+Quick 在创作页面时同步规划，按实际需求读取专项说明。普通演示稿默认启用讲稿和自定义动画；图片转 PPTX 则默认关闭，除非用户要求。安装模板时带入的设计说明描述的是模板本身，不要求另写一份项目设计说明。
 
-**为什么是单代理而非并行子代理。** 页面设计依赖完整的上游上下文——Strategist 的色彩选择、图片资源是否成功获取（还是失败被替代）、之前几页的视觉节奏。子代理拿到的只能是这个上下文的过期局部快照，产出的 deck 视觉会逐页漂。同一逻辑也禁止分批生成（比如一次 5 页）：分批加速上下文压缩，deck 的视觉一致性下降速度比节省的速度更快——不划算。
+Guided 将规划与创作分开。第一阶段确认项目约定及可选模板或参考文档，第二阶段收集用户限定条件，允许各维度保持自由。设计说明记录意图和逐页大纲。执行锁由工具编译，不手写。执行时读取当前页面上下文及锁定值，不擅自补上未指定的约束。多个原型共享编号时，按完整文件名逐页绑定。
 
-**为什么是角色专属 reference 而不是一个超大 prompt。** Strategist 跑的是「跟用户协商」模式（开放式、对话式、可以回退），Executor 跑的是「产出严格 XML」模式（不准即兴、不准漏属性）。把两者塞进同一个 prompt，强迫模型在同一个 turn 里持守相互矛盾的纪律——所有混合模式的 prompt 工程病灶都会出现。按角色拆开，每个角色只加载它需要的、扔掉其他。
-
-**Eight Confirmations 是唯一的阻塞 gate。** Strategist 阶段以八项打包确认（画布 / 页数 / 受众 / 风格 / 配色 / 图标 / 排版 / 图像）作为单一阻塞决策点呈现给用户。确认后，流水线一路跑到结束，不再有用户中断点。打包且单一的理由：设计选项之间是相关的（配色影响图标库、影响排版），一起决能产出一致的决策；分散到各阶段确认会引入互相矛盾的用户输入，最后被迫回退重做。
-
-**用户已有图片走元数据，不读像素。** 用户自带图片时，Strategist 跑的是一个抽取器，把尺寸、EXIF 方向、主色调、主体内容总结成文本，然后基于这份文本推理。直接读图片字节是被禁的，因为 LLM 做布局决策不需要像素，需要的是能塞进一页的事实（用宽高比定位置、用色调判定调色板兼容、用主体决定哪页放）。读像素只会消耗上下文而不带来决策质量收益。
-
-**逐页 spec_lock 重读** 是长 deck 的抗漂移机制——完整理由见下面的 § 设计规范的传播。
-
----
-
-## 执行纪律
-
-流水线由 [`SKILL.md` § 全局执行纪律](../../SKILL.md) 中的 8 条规则强制——那份文件是权威，规则住在那里。它们看起来很官僚，但存在的理由是：LLM 默认行为是「让我在这一 turn 里把整个问题搞定」，而这恰好是串行流水线最不该有的形状——串行流水线要求每一步的输出都是有界、过 checkpoint、被下一步消费的。这套规则共同关闭了实际反复出现的失败模式：乱序执行、AI 代为做用户设计决策、跨阶段打包、前置条件未满足、投机预先准备、子代理上下文丢失、分批漂移、长 deck 色彩字体漂移。
-
-角色切换协议（切换模式前必须 `read_file references/<role>.md`）有两个互相支撑的作用：把新鲜的角色指令载入上下文，覆盖前一模式的漂移；对话 transcript 中的可见标记构成审计轨迹，让用户能看到 agent 何时切换了模式——回看一个具体决策为什么这样做时，这条线索很关键。
-
----
-
-## 设计规范的传播：spec_lock.md 作为执行契约
-
-Strategist 阶段产出两份看起来冗余但服务不同对象的产物：
-
-- `design_spec.md` —— 人类可读叙述；设计的「为什么」（目标受众、风格目标、配色理由、页面大纲）
-- `spec_lock.md` —— 机器可读执行契约；Executor 必须**字面照搬**的「是什么」（HEX 颜色、确切的 font family 字符串、图标库选择、带状态的图片资源列表）
-
-为什么两份都要？没有 `spec_lock.md` 的话，Executor 在长 deck 里会逐页重读 `design_spec.md`，LLM 上下文压缩漂移会逐渐扭曲色值和字体。`spec_lock.md` 是**抗漂移机制**——SKILL.md 强制要求生成每一页前 `read_file <project>/spec_lock.md`，让数值在 20+ 页里保持字面一致。
-
-`update_spec.py` 把生成后的修改用两个协调步骤传播：把新值写入 `spec_lock.md`，然后字面替换到每一份 `svg_output/*.svg`。工具的范围**故意收得很窄**——只支持 `colors.*`（HEX 值，大小写不敏感替换）和 `typography.font_family`（属性级）。其他字段（字号、图标、图片、画布）**有意不支持**——它们的替换需要属性级或语义级理解，风险/收益不值得做批量传播。这些情况手动改 `spec_lock.md` 然后重做受影响的页面。
-
-工具拒绝做备份：依赖 git 回滚。加备份机制只是重复 git 的工作，还会留下过时快照。
+整套替换颜色或统一字体时，[update_spec.py](../../scripts/docs/update_spec.md) 更新 Guided 项目设计说明中已声明的约束，重新编译执行锁，并将这两份文件与 SVG 一起更新。旧版独立锁仍支持直接更新。没有锁的 Quick 项目则修改创作源文件。
 
 ---
 
 ## 图片获取与嵌入
 
-这一阶段有三个架构层面的决策：
+素材获取与页面放置分开处理。
 
 **provider 专属 config key，不用通用 `IMAGE_API_KEY`。** 每个 backend 用自己的 `OPENAI_API_KEY` / `MINIMAX_API_KEY` 等等，当前 backend 由显式的 `IMAGE_BACKEND=<name>` 选定。统一的 `IMAGE_API_KEY` 字段第一眼看着干净，但当用户同时配了多个 provider 又不确定哪个在生效时会造成静默混乱——这种 fault 通常只表现为「图像生成结果怪怪的」，找不到清晰失败点。强制 per-provider key 让「我现在用的是哪个 backend」从推理变成可读配置。
 
@@ -183,24 +108,11 @@ Strategist 阶段产出两份看起来冗余但服务不同对象的产物：
 
 **开发期外部引用，交付期分叉成两套嵌入策略。** 在 `svg_output/` 里编辑时，图片是外部文件引用——快速迭代、单点替换。两份交付产物随后分叉：`svg_final/` 走 Base64 内联（产出一组自包含 SVG，IDE 预览、浏览器、preview pptx 都能开而不丢位图依赖）；native pptx 反过来把位图复制进 PPTX 的 media 文件夹，用 `<a:srcRect>` 表达裁剪。分叉的理由：在 DrawingML 里塞 Base64 能跑但文件膨胀 3-4 倍；文件引用的位图是 PowerPoint 原生表达方式，配 `<a:srcRect>` 的裁剪也是 DrawingML 的规范写法——任一方向用错工具都要付出可编辑性或文件大小的代价。
 
-**AI 图片三维系统：Strategist 阶段就锁定。** 当 deck 包含 AI 生成图片时，Strategist 在前置阶段一次性确定三个正交维度——`rendering`（视觉风格家族：vector-illustration / editorial / 3d-isometric / sketch-notes / ……）、`palette`（deck 的 HEX 在图里**怎么用**：比例 + 角色 + 气质）、`type`（每张图的内部构图：background / hero / framework / comparison / ……）。前两个是 deck 级、写进 `spec_lock.md`；Image_Generator 此后每张图的 prompt 都从同一份锁定的 rendering + palette 加上该图的 type 组装出来，而不是逐图重决风格。没有这层锁定，每张图都会自己风格漂移，整套 deck 读起来就是一摞互不相关的插画。这是 `spec_lock` 字体/色彩抗漂移机制在像素上游的对偶——同一思路，往前推一层。Strategist 在八项确认阶段会向用户呈现 **≥3 个 `rendering × palette` 候选**，绝不静默地自动锁定单一组合，因为这是一个会牵动全 deck 视觉的选择，唯一权威只有用户的品味。
+**图像方向。** 渲染风格描述媒介、光照与材质。配色沿用整套演示稿的颜色锚点，不再单独选择图像色板。Guided 模式在项目设计说明 §VIII 登记实际使用的图片，使来源、裁切策略和获取状态与页面一致。
 
----
+## 图文与数据编排
 
-## 图文版式：Primary 主结构 + Modifier 修饰层
-
-「图片**怎么放上幻灯片**」的词表（完整词汇在 [`references/image-layout-patterns.md`](../../references/image-layout-patterns.md)）把 72 条编号技法拆成两层、自由组合：
-
-- **Primary 主结构**（容器布局 / 图作画布 + 原生覆盖 / 多图组合）—— 页面的骨架。一页可一个也可多个；跨 Primary 的组合，如「侧边对比 + 图作画布的注解卡」，是合规的。
-- **Modifier 修饰层**（非矩形裁剪 / 遮罩与叠加 / 纹理 / 特殊技法）—— 装饰层。一页可叠任意多个，附着在 Primary 之上。
-
-**为什么显式鼓励复合，而不是「一页一个 primary」。** 这份词表对抗的 AI 失败模式不是「叠太多」，而是「用得太少」——把每页图片默认堆成裸的 `#2 左三分` 或 `#48 侧边对比`，Modifier 层完全不动，产出视觉扁平的「AI 默认感」版式。早先的规则「一页一个 primary，modifier 可叠」听起来有原则，实际上加剧了 Modifier 层的弃用——AI 把它读作「可以不叠」的许可。现在的措辞反过来：组合是常态，单 Primary + 无 Modifier 才需要解释。
-
-**为什么物理拆分两层，而不是只打标签。** 词表被重排成「Primary 全部在前，Modifier 全部在后」——Strategist 或 Executor 读一次目录，就能从结构上内化「两层」心智模型。编号是稳定 id（`#38` 永远是「图作画布 + 注解卡」，不论它在文件里的物理位置），所以 `spec_lock.md`、`design_spec.md §VIII`、历史 executor 输出、过往示例里所有 `#<id>` 引用照样解析。
-
-**为什么组合走 Strategist 资源列表，不只交给 Executor 临场发挥。** `§VIII 图片资源列表` 的 `Layout pattern` 列接受 `#<id> + #<id> ...` 表达式——Primary id 加可选 Modifier id——所以组合在 SVG 生成**之前**就被声明、被 `svg_quality_checker` 审计、并能在 session 重入后存活。把组合责任只压在 Executor 身上，长 deck 上下文压缩时就会丢；把它编码进 spec_lock 旁的资源列表，组合就成为设计契约的一部分。
-
-**为什么真正的硬约束留在上游。** 跨切的技术硬约束（`<clipPath>` 只能用在 `<image>` 上、用 `fill-opacity` 而非 `rgba()`、禁 `<mask>`、alpha 效果的路由表）独家住在 [`shared-standards.md`](../../references/shared-standards.md)。版式词表只用一行指针指向它们，不复述——这样某条约束放开时（比如某个 DrawingML 特性变得可靠），只有一个文件要改，词表里也不会留下一份过期副本继续暗中强制旧规则。
+[图文版式目录](../../references/image-layout-patterns.md)提供可选的页面骨架（P）、修饰层（M）、依赖预处理素材的效果（A）和跨页连续性（C）。需要编辑的标签和数字保留为原生对象。图表和表格按带类型前缀的索引键解析，部分键由生成器实现，不再对应静态文件。`data_visual_svg.py` 负责数据图表与表格，`diagram_fragment_svg.py` 负责词云等示意图。
 
 ---
 
@@ -231,19 +143,9 @@ PowerPoint 的 DrawingML 是 SVG 表达力的严格子集。Executor 在一份�
 
 ## 后处理流水线
 
-> 工程化转换阶段中每一份产物和每一个模块为何存在，删除它会破坏哪些工作流。在考虑简化 `svg_final/` / `finalize_svg.py` / `svg_to_pptx.py` 之前，先读这一节。
+用 `project_manager.py quick-verify` 按项目的实际模式和选项检查 SVG，生成 `validation/preview/draft.pptx`，读取导出后检查与交付检查结果。复核排版、告警和可用的联系表。若为修复缺陷而修改了源文件，必须重新验证。
 
-### 四份产物，四种工作流
-
-后处理阶段产生四份产物。每一份都服务于一种流水线中无法替代的工作流。
-
-| 产物 | 服务的工作流 | 为何无可替代 |
-| --- | --- | --- |
-| `svg_output/` | 唯一源、手工编辑入口、`update_spec.py`、`svg_quality_checker.py` | 流水线中唯一**手写**而非派生的目录 |
-| `svg_final/` | IDE 内即时预览（VSCode/Cursor 直接打开 `.svg`）、浏览器单页预览 | `.pptx` 在 IDE 里打不开；`svg_output/` 因图标 / 图片是外部引用，IDE 中渲染不完整 |
-| `exports/<name>_<ts>.pptx`（native） | 主交付物——PowerPoint 中以 DrawingML 形状形态可编辑 | 唯一一份用户可在 PowerPoint 中原生改尺寸 / 改色 / 改样式的产物 |
-| `exports/<name>_<ts>_svg.pptx`（preview，需 `--svg-snapshot` 显式开启） | 跨平台单文件分发、整体多页浏览、邮件附件 | 自包含、多页、PowerPoint / Keynote / WPS / LibreOffice 都能直接打开；`svg_final/` 是文件夹，分发不便。默认关闭——live preview 已经覆盖 dev / 诊断场景的 SVG 视觉参考需求 |
-| `backup/<ts>/svg_output/`（默认流程下始终生成） | 不重跑 LLM 的前提下从冻结 SVG 源重建 pptx、长期存档 | 项目下游被改动后，Executor 原始 SVG 唯一的留存副本 |
+`svg_to_pptx.py <project_path> --publish-draft` 将已验证的原稿按字节复制到 `exports/`，并把 `svg_output/` 快照存入 `backup/`，不会重新构建演示稿。不要把草稿写入 `exports/`。`svg_final/` 是按需生成的预览产物，不是 Quick 原生导出的前置条件。
 
 ### `svg_finalize/` 包有**两种**消费者
 
@@ -296,4 +198,4 @@ PowerPoint 的 DrawingML 是 SVG 表达力的严格子集。Executor 在一份�
 
 ## Standalone Workflows（独立工作流）
 
-六个能力（`create-template`、`verify-charts`、`customize-animations`、`live-preview`、`generate-audio`、`visual-review`）作为独立工作流存在，而不是流水线步骤。每个都是稀疏触发的——按模板、按含图表的 deck、按一次动画微调、按一次具体抱怨、按一次视频导出、按用户明确请求的一次视觉自检，而不是按每个 deck。把任何一个塞进默认流水线，要么对大多数用户运行无意义的步骤（增加延迟和失败面），要么强制一刀切收窄主流程。保持 opt-in 让 deck 生成主流水线保持紧凑、可预期，同时在触发条件命中时仍提供这些能力；每个 `workflows/<name>.md` 是自包含的、按需加载——所以 prompt context 的开销也是 opt-in。
+创建模板是顶层路由。图表校验、动画、实时预览、旁白和视觉审阅属于辅助阶段，不是额外的顶层路由。触发条件和模式见[路由规则](../../workflows/routing.md)。

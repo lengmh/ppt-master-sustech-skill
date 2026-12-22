@@ -33,7 +33,8 @@ from slide_roster import discover_slide_svgs
 
 configure_utf8_stdio()
 
-HEADING_RE = re.compile(r'^(#{1,6})\s*(.+?)\s*$')
+# A Markdown heading needs a space after the hashes; "#1 revenue grew" is narration.
+HEADING_RE = re.compile(r'^ {0,3}(#{1,6})[ \t]+(.+?)\s*$')
 HR_RE = re.compile(r'^\s*[-*]{3,}\s*$')
 
 
@@ -153,7 +154,7 @@ def parse_total_md(
         return {}
 
     try:
-        with open(md_path, 'r', encoding='utf-8') as f:
+        with open(md_path, 'r', encoding='utf-8-sig') as f:
             content = f.read()
     except Exception as e:
         print(f"Error: Unable to read file {md_path}: {e}")
@@ -168,6 +169,12 @@ def parse_total_md(
     current_lines: list[str] = []
     unmatched_headings: list[str] = []
 
+    def finish_section() -> None:
+        if current_key is not None:
+            text = '\n'.join(current_lines).rstrip()
+            previous = notes.get(current_key, '')
+            notes[current_key] = '\n\n'.join(part for part in (previous, text) if part)
+
     lines = content.splitlines()
     for line in lines:
         m = HEADING_RE.match(line)
@@ -175,12 +182,7 @@ def parse_total_md(
             raw_title = m.group(2).strip()
             matched = match_title(raw_title, exact, norm_map, num_map, svg_stems)
             if matched:
-                if current_key is not None:
-                    text = '\n'.join(current_lines).strip()
-                    if current_key in notes and text:
-                        notes[current_key] = (notes[current_key].rstrip() + "\n\n" + text).strip()
-                    elif current_key not in notes:
-                        notes[current_key] = text
+                finish_section()
                 current_key = matched
                 current_lines = []
                 continue
@@ -188,15 +190,11 @@ def parse_total_md(
 
         if HR_RE.match(line):
             continue
-        if current_key is not None:
+        # Skip leading blank lines but keep indentation on the first content line.
+        if current_key is not None and (current_lines or line.strip()):
             current_lines.append(line)
 
-    if current_key is not None:
-        text = '\n'.join(current_lines).strip()
-        if current_key in notes and text:
-            notes[current_key] = (notes[current_key].rstrip() + "\n\n" + text).strip()
-        elif current_key not in notes:
-            notes[current_key] = text
+    finish_section()
 
     if verbose and unmatched_headings:
         print("\n[Notice] Found unmatched headings (ignored):")
@@ -225,8 +223,7 @@ def check_svg_note_mapping(svg_files: list[Path], notes: dict[str, str]) -> tupl
         # Extract SVG filename (without extension)
         svg_stem = svg_path.stem
 
-        # Check if a corresponding heading exists in the notes
-        if svg_stem not in notes:
+        if not notes.get(svg_stem, '').strip():
             missing_notes.append(svg_stem)
 
     return len(missing_notes) == 0, missing_notes
@@ -347,7 +344,7 @@ Features:
     all_match, missing_notes = check_svg_note_mapping(svg_files, notes)
 
     if not all_match:
-        print("Error: SVG files and notes do not match")
+        print("Error: Each SVG needs a matching notes heading with a non-empty body")
         print(f"  Missing notes: {', '.join(missing_notes)}")
         print("\nPlease regenerate the notes file to ensure every SVG has corresponding notes.")
         sys.exit(1)

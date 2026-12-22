@@ -1,10 +1,10 @@
 # PPT Master SUSTech Enhancement Roadmap
 
-> Last updated: 2026-10-25
-> Current release line: `r6.7.3-v0.4.0`
-> Upstream baseline: `hugohe3/ppt-master@v6.7.3` (`622bf0148bca4f697b0184322c7e2aa2a04520a2`)
-> Post-tag tracked range: `v6.7.3..523e5bd972f94c3cac8742fec0d54d43824a17bb` (two commits)
-> Absorbed release range: `c40bca58e168fcef2facdc7612cc352d1233679b..523e5bd972f94c3cac8742fec0d54d43824a17bb`
+> Last updated: 2026-12-22
+> Current source line: `r8.0.0-v0.4.0`
+> Upstream baseline: `hugohe3/ppt-master@v8.0.0` (`d643acb3e500deafd46ad53f05a6b540fc96c725`)
+> Post-tag tracked range: `v8.0.0..eb2f120958e35c3c72c7eaea6c95473947c05463` (two commits)
+> Absorbed release range: `523e5bd972f94c3cac8742fec0d54d43824a17bb..eb2f120958e35c3c72c7eaea6c95473947c05463`
 
 ## Purpose
 
@@ -21,9 +21,9 @@ Whenever version metadata changes, observable behavior changes, or upstream code
 
 | Layer | Meaning | Current State |
 |---|---|---|
-| Baseline | Official upstream release tag used as the release base | `v6.7.3` / `622bf0148bca4f697b0184322c7e2aa2a04520a2` |
-| Post-tag tracking | Extra upstream commits after the baseline | Two approved native roundtrip fixes through `523e5bd9` |
-| Release disclosure | Ancestry range absorbed since the previous published cutoff | `c40bca58e168fcef2facdc7612cc352d1233679b..523e5bd972f94c3cac8742fec0d54d43824a17bb` |
+| Baseline | Official upstream release tag used as the release base | `v8.0.0` / `d643acb3e500deafd46ad53f05a6b540fc96c725` |
+| Post-tag tracking | Extra upstream commits after the baseline | `7138e26f` and `eb2f1209`: authoring, charts, confirmation, typography and readability |
+| Release disclosure | Ancestry range absorbed since the previous published cutoff | `523e5bd972f94c3cac8742fec0d54d43824a17bb..eb2f120958e35c3c72c7eaea6c95473947c05463` |
 | Overlay | SUSTech local behavior, release identity, templates, and workflow extensions | Preserved on top of the formal baseline |
 
 Rule of thumb:
@@ -160,8 +160,9 @@ Key files:
 Current rules:
 
 - Version format is `r<upstream-version>-v<local-version>`.
-- Current source release line is `r6.7.3-v0.4.0`.
+- Current source release line is `r8.0.0-v0.4.0`.
 - A Release Artifact always expands to the stable `ppt-master/` root; package verification rejects another root name or extra top-level entries.
+- The current packager builds ZIP and TAR.GZ from the same allowlist, filters private entries and rejects linked inputs. TAR members use neutral ownership (UID/GID 0) and normalized permissions (0644 or 0755).
 - `scripts/template_brief_lock.py` remains in the Release Artifact for existing-artifact read compatibility and does not create new locks.
 
 Fusion guard:
@@ -180,6 +181,7 @@ The release keeps support files in the skill root:
 Current rules:
 
 - Their basis is recorded in `RELEASE_META.json.support_files`.
+- Python 3.11+ uses `google-genai>=3.8.0` for Gemini background controls. Older Python installations retain the previous lower bound without that capability. The SUSTech renderer dependencies and encoding detection remain in `requirements.txt`.
 
 Fusion guard:
 
@@ -189,7 +191,7 @@ Fusion guard:
 
 ### 3. Live Preview Editing Boundary
 
-SUSTech keeps compatible layout diagnostics while upstream v6.1 staged direct editing remains the source of truth.
+Guided Mode retains upstream staged direct editing. SUSTech layout diagnostics remain advisory and separate from SVG contract findings.
 
 Key files:
 
@@ -205,7 +207,7 @@ Preserved local capabilities:
 - optional browser geometry probe through `scripts/svg_layout_probe.py`
 - annotation remains available for changes requiring AI judgment
 
-Upstream v6.1 capabilities that must also stay present:
+Upstream capabilities that must also stay present:
 
 - project-level `.live_preview.lock`
 - slide/cache mechanism
@@ -276,7 +278,7 @@ Current state:
 
 - `templates/layouts/presentation_core/` is the normalized structure-only workspace with 20 authored PowerPoint Layouts.
 - `sustech_academic_official` is a normalized Deck workspace with a retained historical root `brief_lock.json`, nested `templates/`, and root `images/`.
-- The Deck index is the v6.1 catalog plus the validated `sustech_academic_official` entry.
+- The built-in Deck index retains `sustech_academic_official`. Personal templates and their indexes live under `templates/local/`, outside Git and the distribution. Built-in registration requires `--builtin`.
 - Brand and Deck workspaces use nested `templates/` plus root `images/` / `icons/` assets.
 
 Fusion guard:
@@ -312,7 +314,7 @@ Fusion guard:
 
 ### 7. v6.1.0 Fixed Snapshot Fusion
 
-The previous release adopted the formal `v6.1.0@c40bca58` tag with no post-tag upstream commits. The previous published upstream cutoff `cad57e4a` and v6.1 tag do not form a continuous ancestry range, so the absorbed disclosure is `snapshot:cad57e4a=>c40bca58`, not a Git range.
+The v6.1.0 release adopted the formal `v6.1.0@c40bca58` tag with no post-tag upstream commits. The previous published upstream cutoff `cad57e4a` and v6.1 tag do not form a continuous ancestry range, so the absorbed disclosure is `snapshot:cad57e4a=>c40bca58`, not a Git range.
 
 Absorbed skill-root changes include:
 
@@ -343,7 +345,7 @@ Key files:
 
 Current rules:
 
-- The public command surface for `r6.7.3-v0.4.0` is `scan` / `apply`.
+- The public command surface for `r8.0.0-v0.4.0` is `scan` / `apply`.
 - Safe MVP semantics include Object Slot matching, hero freeze, weak-canonical restraint, safe field gating, report output, and OOXML namespace-preserving PPTX writes.
 
 Fusion guard:
@@ -399,13 +401,21 @@ Before accepting a future upstream update, verify:
 - Full regression: 952 tests and 1350 subtests passed. Browser navigation/edit/draft restore/save and actual PowerPoint 16.0 eight-slide preview passed.
 - Development uses a separate checkout. The former skill checkout and public checkout remain untouched.
 
+## v8.0.0 Release Adaptation
+
+- Generate PPTX defaults to Quick Mode. Guided Mode uses a two-stage confirmation flow and compiles the project lock. Both modes verify a draft before promoting its exact bytes into `exports/`. Create Template and Edit Native PPTX remain separate routes.
+- The SUSTech academic deck retains 8 prototypes, 35 placeholders, 7 source images and its read-only historical lock. Authoring hints no longer render on shared layouts. The Quick and Guided examples produced identical PowerPoint slide images.
+- The 76-entry chart registry keeps 43 qualified local references without taking over bare upstream names. Twelve chart and three table SVG paths were retired in favor of generators. Use catalog keys instead of those paths. The two local native table samples use v2 payloads with aligned headers.
+- Twenty rendering previews moved to the confirmation UI without image changes. The old comparison galleries and independent image palettes are retired. Image color direction comes from the deck. The bundled Natural Earth land layer is documented in [Third-Party Notices](THIRD_PARTY_NOTICES.md).
+- Regression checks covered template indexes, prompt budgets, source conversion, native roundtrip, the browser editor and PowerPoint 16.0. The six optional PNG map checks require Matplotlib.
+
 ## Release Line Status
 
-As of 2026-10-24:
+As of 2026-12-22:
 
-- Current source release line: `r6.7.3-v0.4.0`.
+- Current source release line: `r8.0.0-v0.4.0`.
 - `ppt_text_normalize` Safe MVP first enters the formal capability release line at `r2.8.0-v0.2.0`
-- `r6.7.3-v0.4.0` continues local version `v0.4.0` on upstream v6.7.3 plus the approved cutoff.
+- `r8.0.0-v0.4.0` continues the existing SUSTech capability line on upstream v8.0.0 plus the two tracked commits.
 - For this release, `ppt_text_normalize` public wording is conservative: `scan` / `apply` only.
 
 Release pages:
